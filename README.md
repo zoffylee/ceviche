@@ -167,6 +167,13 @@ on the host once and always caches assembly. Scalar checks can synchronize
 CUDA. Budget space for whole batches of fronts. Use `streamed` if they do not fit.
 The same precision, shape and derivative rules as `tiled` apply.
 
+Set `reuse_fixed=True` with `method="resident"` to retain per-front LU factors,
+interface maps and Schur complements. Each solve compares operator rows with
+the preceding snapshot and invalidates incident fronts and their ancestors.
+Changing only the sources reuses the entire factorization. Forward and adjoint
+snapshots are independent. Inspect `blocks_factored` and `blocks_reused` in
+`sim.grid_stats`. This option increases persistent memory and benefits local edits.
+
 For forward-only NumPy workflows, `ceviche.tiled` exposes `assemble_strips`,
 `tiled_solve` and `streamed_solve`. The last two accept a canonical complex128
 CSR matrix with the five periodic stencil entries per row in x-major order,

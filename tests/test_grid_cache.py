@@ -59,3 +59,52 @@ class TestAssembly(unittest.TestCase):
         torch.testing.assert_close(grad(x), grad(ref), rtol=1e-9, atol=1e-12)
         with self.assertRaisesRegex(ValueError, "cache_assembly"):
             SolverOptions(method="scipy", cache_assembly=True)
+
+    def test_reuse_with_new_currents_local_and_global_changes(self):
+        with self.assertRaisesRegex(ValueError, "reuse_fixed"):
+            SolverOptions(method="streamed", reuse_fixed=True)
+        for cls in (fdfd_ez, fdfd_hz):
+            eps = self.eps + 0.01j
+            sim = make_sim(cls, eps, "resident", reuse_fixed=True)
+            for step in range(5):
+                if step == 2:
+                    eps[6, 9] += 0.5
+                if step == 3:
+                    eps[-1, -1] += 0.12j
+                if step == 4:
+                    eps += 0.1
+                currents = self.sources[:1] if step == 0 else self.sources * (step + 1j)
+                z = sim.solve_many(currents)
+                stats = sim.grid_stats
+                if step == 1:
+                    self.assertEqual(stats["blocks_factored"], 0)
+                else:
+                    self.assertGreater(stats["blocks_factored"], 0)
+                if step in (0, 4):
+                    self.assertEqual(stats["blocks_reused"], 0)
+                else:
+                    self.assertGreater(stats["blocks_reused"], 0)
+                ref = make_sim(cls, eps, "scipy").solve_many(currents)
+                torch.testing.assert_close(z, ref, rtol=1e-9, atol=1e-11)
+
+    def test_forward_and_adjoint_factor_caches_are_independent(self):
+        sim = make_sim(fdfd_hz, self.eps, "resident", reuse_fixed=True)
+        for step in range(3):
+            e = self.eps.clone()
+            if step:
+                e[8, 9] += 0.5
+            sim.eps_r = e.requires_grad_()
+            j = (self.sources * (step + 1)).requires_grad_()
+            for direction in ("forward", "adjoint"):
+                if direction == "forward":
+                    z = sim.solve_many(j)[2]
+                else:
+                    actual = torch.autograd.grad(z.abs().square().sum(), (e, j))
+                stats = sim.grid_stats
+                if step == 2:
+                    self.assertEqual(stats["blocks_factored"], 0)
+                elif step == 1:
+                    self.assertGreater(stats["blocks_reused"], 0)
+            ref = make_sim(fdfd_hz, e, "scipy").solve_many(j)[2]
+            expected = torch.autograd.grad(ref.abs().square().sum(), (e, j))
+            torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-11)

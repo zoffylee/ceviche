@@ -1,5 +1,7 @@
 """Nested dissection with a reusable device-side scatter plan."""
 
+from typing import NamedTuple
+
 import numpy as np
 import torch
 
@@ -53,12 +55,24 @@ class Front:
             # Identify both periodic copies of the last open edges.
             n = self.size - 1
             for i in (0, n):
-                a[:, 1:, 1:] += ac[:, i : i + n, :n] + ac[:, i : i + n, n:]
+                if a is not None:
+                    a[:, 1:, 1:] += ac[:, i : i + n, :n] + ac[:, i : i + n, n:]
                 f[:, 1:] += fc[:, i : i + n]
         else:
             for take, dest in self.links:
-                a[:, dest[:, None], dest] += ac[take]
+                if a is not None:
+                    a[:, dest[:, None], dest] += ac[take]
                 f[:, dest] += fc[take]
+
+    def affected(self, changed, children):
+        # Include incoming coefficients owned by rows on the open edges.
+        dirty = changed[self.inside].any(1) | changed[self.border].any(1)
+        if children is not None:
+            if self.k == self.size:
+                dirty |= children
+            for take, _ in self.links:
+                dirty |= children[take]
+        return dirty
 
 
 def _fronts(shape, device):
@@ -129,6 +143,35 @@ def _solve(a, b):
     return result
 
 
+class Factors(NamedTuple):
+    """Source-independent data for a batch of condensed fronts."""
+
+    lu: torch.Tensor
+    pivots: torch.Tensor
+    transfer: torch.Tensor
+    coupling: torch.Tensor
+    schur: torch.Tensor
+
+    @staticmethod
+    def build(a, k):
+        lu, pivots, info = torch.linalg.lu_factor_ex(a[:, :k, :k])
+        if info.any():
+            raise ArithmeticError("Singular grid block")
+        coupling = a[:, k:, :k].clone()
+        transfer = (
+            torch.linalg.lu_solve(lu, pivots, a[:, :k, k:])
+            if k < a.shape[1]
+            else a.new_empty((len(a), k, 0))
+        )
+        schur = a[:, k:, k:] - coupling @ transfer
+        return Factors(lu, pivots, transfer, coupling, schur)
+
+    def update(self, ids, a, k):
+        new = Factors.build(a[ids], k)
+        for stored, delta in zip(self, new, strict=True):
+            stored.index_copy_(0, ids, delta)
+
+
 class ResidentSystem:
     """All numerical data and reusable indices live on the selected Torch device."""
 
@@ -136,8 +179,9 @@ class ResidentSystem:
         self.columns = columns
         self.fronts = list(_fronts(shape, columns.device))
         self.transpose = 5 * columns + columns.new_tensor([0, 2, 1, 4, 3])
+        self.snapshots = {}
 
-    def solve(self, values, rhs, adjoint, options):
+    def solve(self, values, rhs, adjoint, options, stats):
         if adjoint:
             values = values.flatten()[self.transpose].conj()
         flat = values.flatten()
@@ -145,16 +189,45 @@ class ResidentSystem:
         sources = torch.cat((b, b.new_zeros((1, b.shape[1]))))
         child = None
         history = []
-        for front in self.fronts:
-            a, f = front.matrix(flat), front.rhs(sources)
+        # Remove the entry while modifying factors. Never reuse a partial update
+        # after a failed factorization or residual check.
+        cached = self.snapshots.pop(adjoint, None)
+        factors = [] if cached is None else cached[1]
+        dirty = changed = None
+        if cached is not None:
+            changed = (cached[0] != values).any(1)
+            changed = torch.cat((changed, changed.new_zeros(1)))
+        stats.update(blocks_factored=0, blocks_reused=0)
+        for level, front in enumerate(self.fronts):
+            ids = None
+            if changed is not None:
+                dirty = front.affected(changed, dirty)
+                ids = dirty.nonzero().flatten()
+            count = front.count if ids is None else ids.numel()
+            stats["blocks_factored"] += count
+            stats["blocks_reused"] += front.count - count
+            a = front.matrix(flat) if count else None
+            f = front.rhs(sources)
             front.merge(a, f, child)
             k = front.k
-            if k == front.size:
+            if options.reuse_fixed:
+                if ids is None:
+                    factors.append(Factors.build(a, k))
+                elif count:
+                    factors[level].update(ids, a, k)
+                factor = factors[level]
+                solution = torch.linalg.lu_solve(factor.lu, factor.pivots, f[:, :k])
+                if k != front.size:
+                    transfer = factor.transfer
+                    child = (factor.schur, f[:, k:] - factor.coupling @ solution)
+            elif k == front.size:
                 solution = _solve(a, f)
             else:
+                assert a is not None
                 solved = _solve(a[:, :k, :k], torch.cat((a[:, :k, k:], f[:, :k]), dim=2))
                 transfer, solution = solved.split([front.size - k, b.shape[1]], dim=2)
                 child = (a[:, k:, k:] - a[:, k:, :k] @ transfer, f[:, k:] - a[:, k:, :k] @ solution)
+            if k != front.size:
                 history.append((front, transfer, solution))
         field = torch.zeros_like(sources)
         for front, transfer, local in reversed(history + [(self.fronts[-1], None, solution)]):
@@ -168,4 +241,6 @@ class ResidentSystem:
         bound = options.atol + options.rtol * torch.linalg.vector_norm(b, dim=0)
         if not (torch.isfinite(error) & (error <= bound)).all():
             raise RuntimeError("Resident grid residual exceeds tolerance")
+        if options.reuse_fixed:
+            self.snapshots[adjoint] = (values.clone(), factors)
         return x.T.reshape(rhs.shape)

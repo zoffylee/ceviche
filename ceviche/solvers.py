@@ -26,6 +26,7 @@ class SolverOptions:
     restart: int = 80
     memory_fraction: float | None = None
     cache_assembly: bool = False
+    reuse_fixed: bool = False
 
     def __post_init__(self):
         if self.method not in (
@@ -44,6 +45,8 @@ class SolverOptions:
             raise ValueError("memory_fraction in (0, 1] is only available for streamed solves")
         if self.cache_assembly and self.method not in GRID_METHODS:
             raise ValueError("cache_assembly requires a grid solver")
+        if self.reuse_fixed and self.method != "resident":
+            raise ValueError("reuse_fixed requires method='resident'")
         if (
             not math.isfinite(self.rtol)
             or not math.isfinite(self.atol)

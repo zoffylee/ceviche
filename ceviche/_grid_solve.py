@@ -81,7 +81,7 @@ class GridOperator:
                     self.resident = ResidentSystem(eps.shape, self.cache.columns)
                 values = self.cache.update(eps)
                 self.stats["rows_updated"] = self.cache.rows_updated
-                return self.resident.solve(values, rhs, adjoint, self.options)
+                return self.resident.solve(values, rhs, adjoint, self.options, self.stats)
         if self.options.cache_assembly:
             with torch.inference_mode(False), torch.no_grad():
                 if self.cache is None:
