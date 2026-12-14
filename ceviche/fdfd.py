@@ -81,6 +81,11 @@ class fdfd(ABC):
         self._diagonal = torch.stack((diagonal, diagonal))
 
     @property
+    def grid_stats(self):
+        """Counters for the latest grid solve, which can be an adjoint solve."""
+        return {} if self._grid_operator is None else dict(self._grid_operator.stats)
+
+    @property
     def eps_r(self):
         return self._eps_r
 

@@ -155,6 +155,12 @@ host transfers. These methods skip full-grid COO derivative matrices and their
 support implicit first derivatives, and require explicit selection. Other
 single-frequency methods implement `solve_many` by looping over sources.
 
+For repeated solves set `cache_assembly=True` in the grid solver options.
+Reassign `sim.eps_r` for each design. The cache compares the full material
+with its last snapshot and refreshes changed Ez diagonals or affected Hz
+rows, including periodic neighbors. Inspect `sim.grid_stats["rows_updated"]`
+after a solve. Allow extra storage and use separate instances for concurrent runs.
+
 For forward-only NumPy workflows, `ceviche.tiled` exposes `assemble_strips`,
 `tiled_solve` and `streamed_solve`. The last two accept a canonical complex128
 CSR matrix with the five periodic stencil entries per row in x-major order,

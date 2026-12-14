@@ -3,6 +3,7 @@
 import numpy as np
 import torch
 
+from ._stencil import StencilCache
 from .constants import EPSILON_0, MU_0
 from .derivatives import derivative_entries
 from .tensor import to_numpy
@@ -18,6 +19,8 @@ class GridOperator:
         self.omega, self.dl = simulation.omega, simulation.dL
         self.pml = simulation.npml
         self.phases = (simulation.bloch_x, simulation.bloch_y)
+        self.stats = {}
+        self.cache = None
         if simulation.complex_dtype != torch.complex128:
             raise ValueError("Grid methods require float64 or complex128 material")
         minimum = 20 if self.options.method == "streamed" else 5
@@ -68,14 +71,23 @@ class GridOperator:
     def solve(self, eps, rhs, adjoint):
         if not torch.isfinite(rhs).all():
             raise ValueError("Nonfinite grid source")
-        a = assemble_strips(
-            to_numpy(eps),
-            self.omega,
-            self.dl,
-            self.pml,
-            polarization=self.polarization,
-            phases=self.phases,
-        )
+        if self.options.cache_assembly:
+            with torch.inference_mode(False), torch.no_grad():
+                if self.cache is None:
+                    self.cache = StencilCache(self, eps.shape, "cpu", csr=True)
+                self.cache.update(eps)
+                self.stats["rows_updated"] = self.cache.rows_updated
+                a = self.cache.matrix
+                assert a is not None
+        else:
+            a = assemble_strips(
+                to_numpy(eps),
+                self.omega,
+                self.dl,
+                self.pml,
+                polarization=self.polarization,
+                phases=self.phases,
+            )
         if adjoint:
             a = a.getH().tocsr()
         b = to_numpy(rhs).reshape(len(rhs), -1).T
@@ -119,18 +131,19 @@ class GridSolve(torch.autograd.Function):
             grad_eps = torch.zeros_like(eps)
             for start in range(0, len(x), batch):
                 section = slice(start, start + batch)
-                _, pullback = torch.func.vjp(
+                pullback = torch.func.vjp(
                     lambda e, z=x[section]: ctx.grid.material_term(e, z), eps
-                )
+                )[1]
                 grad_eps.sub_(pullback(adjoint[section])[0])
                 del pullback
         return grad_eps, adjoint, None, None
 
     @staticmethod
-    def jvp(ctx, d_eps, d_rhs, _grid, _adjoint):
+    def jvp(ctx, *grad_inputs):
+        d_eps, d_rhs, _grid, _adjoint = grad_inputs
         eps, x = ctx.saved_tensors
         rhs = torch.zeros_like(x) if d_rhs is None else d_rhs
         if d_eps is not None:
-            _, change = torch.func.jvp(lambda e: ctx.grid.material_term(e, x), (eps,), (d_eps,))
+            change = torch.func.jvp(lambda e: ctx.grid.material_term(e, x), (eps,), (d_eps,))[1]
             rhs = rhs - change
         return GridSolve.apply(eps, rhs, ctx.grid, False)

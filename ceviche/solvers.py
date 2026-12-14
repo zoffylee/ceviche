@@ -25,6 +25,7 @@ class SolverOptions:
     maxiter: int = 2000
     restart: int = 80
     memory_fraction: float | None = None
+    cache_assembly: bool = False
 
     def __post_init__(self):
         if self.method not in (
@@ -41,6 +42,8 @@ class SolverOptions:
             self.method != "streamed" or not 0 < self.memory_fraction <= 1
         ):
             raise ValueError("memory_fraction in (0, 1] is only available for streamed solves")
+        if self.cache_assembly and self.method not in GRID_METHODS:
+            raise ValueError("cache_assembly requires a grid solver")
         if (
             not math.isfinite(self.rtol)
             or not math.isfinite(self.atol)

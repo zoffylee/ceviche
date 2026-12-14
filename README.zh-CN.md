@@ -112,6 +112,8 @@ ex, ey, hz = sim.solve_many(sources)
 
 两种方法共用各输入端口的消元过程，保留 PML 和 Bloch 相位，逐个检查激励的残差。介电常数使用 `float64` 或 `complex128`。CPU 负责 CSR 组装、索引和残差检查，所选 Torch 设备负责稠密分块求解和场重建，使用 CUDA 时会在主机与显卡之间传输数据。这两种方法省去全网格 COO 差分矩阵及 `Dxf`、`Dxb`、`Dyf`、`Dyb` 属性，支持单激励 `solve` 和一阶隐式求导，均需显式选择。其他单频后端的 `solve_many` 按激励依次求解。
 
+在同一网格上重复求解时，可在分块求解选项中设置 `cache_assembly=True`，每次设计更新时给 `sim.eps_r` 赋值。缓存逐点比较材料快照，仅更新变化的 Ez 对角元或受影响的 Hz 行，包括周期边界相邻行。用 `sim.grid_stats["rows_updated"]` 查看最近一次更新的行数。缓存占用额外内存，并发求解请使用独立实例。
+
 只需要前向结果的 NumPy 程序可以直接调用 `ceviche.tiled` 中的 `assemble_strips`、`tiled_solve` 和 `streamed_solve`。后两者接收按 x 主序排列、每行保留周期五点模板的规范 CSR 矩阵、形状为 `(Nx * Ny, 激励数)` 的右端项以及 `(Nx, Ny)`。矩阵与右端项均采用 `complex128`。使用这些底层函数时，调用方负责检查残差。
 
 通过 `jacobian(fun, mode="reverse" | "forward" | "numerical")` 求得的矩阵以展平后的输出分量为行、输入分量为列。复数坐标的实部和虚部交错排列，每个复数元素占用两个实数坐标。对于标量损失，优先使用 `torch.autograd.grad` 或 `loss.backward()` 直接求梯度，无需构造完整的 Jacobian。
