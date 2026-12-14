@@ -7,11 +7,13 @@ import torch
 
 from .constants import EPSILON_0, MU_0
 from .derivatives import derivative_entries, product_pattern
-from .solvers import SolverOptions, matvec, sparse_solve
+from .solvers import GRID_METHODS, SolverOptions, matvec, sparse_solve
 from .tensor import as_tensor, complex_dtype, real_dtype
 
 
 class fdfd(ABC):
+    _polarization = None
+
     def __init__(
         self,
         omega,
@@ -46,6 +48,16 @@ class fdfd(ABC):
             rtol=1e-10 if self.dtype == torch.float64 else 1e-5
         )
         self.eps_r = material
+        self._grid_operator = None
+        if self.solver_options.method in GRID_METHODS:
+            from ._grid_solve import GridOperator
+
+            if type(self) not in (fdfd_ez, fdfd_hz):
+                raise ValueError(
+                    "Grid methods require the standard single-frequency Hz or Ez stencil"
+                )
+            self._grid_operator = GridOperator(self, self._polarization)
+            return
         self._derivatives = derivative_entries(
             omega,
             self.shape,
@@ -114,14 +126,38 @@ class fdfd(ABC):
         source = as_tensor(source_z, device=self.device, dtype=self.complex_dtype)
         if tuple(source.shape) != self.shape:
             raise ValueError(f"Source shape must be {self.shape}")
+        if self._grid_operator is not None:
+            return tuple(component[0] for component in self.solve_many(source[None]))
         values, indices = self._make_A(self.eps_r.flatten())
         field = sparse_solve(
             values, indices, 1j * self.omega * source.flatten(), options=self.solver_options
         )
         return tuple(self._vec_to_grid(f) for f in self._fields(field))
 
+    def solve_many(self, sources_z):
+        """Solve (sources, Nx, Ny) at one frequency, returning three stacked fields.
+
+        The tiled and streamed methods share a factorization across source columns.
+        Other solvers retain their single-source execution.
+        """
+        if self._polarization is None:
+            raise ValueError("solve_many supports single-frequency Hz and Ez only")
+        sources = as_tensor(sources_z, device=self.device, dtype=self.complex_dtype)
+        if sources.ndim != 3 or not len(sources) or tuple(sources.shape[1:]) != self.shape:
+            raise ValueError(f"Expected a nonempty batch of sources with shape {self.shape}")
+        if self._grid_operator is None:
+            return tuple(
+                torch.stack(parts) for parts in zip(*(self.solve(s) for s in sources), strict=True)
+            )
+        from ._grid_solve import GridSolve
+
+        field = GridSolve.apply(self.eps_r, 1j * self.omega * sources, self._grid_operator, False)
+        return self._grid_operator.fields(self.eps_r, field)
+
 
 class fdfd_ez(fdfd):
+    _polarization = "ez"
+
     def _make_A(self, eps):
         vx, ix, _ = self._ez_x
         vy, iy, _ = self._ez_y
@@ -135,6 +171,8 @@ class fdfd_ez(fdfd):
 
 class fdfd_hz(fdfd):
     """Hz solver using the arithmetic mean of relative permittivity at each Yee edge."""
+
+    _polarization = "hz"
 
     def _make_A(self, eps):
         xx, yy = self._grid_average_2d(eps)
@@ -155,6 +193,8 @@ class fdfd_hz(fdfd):
 
 
 class fdfd_mf_ez(fdfd_ez):
+    _polarization = None
+
     def __init__(
         self, omega, dL, eps_r, omega_mod, delta, phi, Nsb, npml, bloch_phases=None, **kwargs
     ):

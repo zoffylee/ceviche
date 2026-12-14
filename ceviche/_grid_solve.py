@@ -1,0 +1,136 @@
+"""First-order implicit derivatives for hybrid tiled Maxwell solves."""
+
+import numpy as np
+import torch
+
+from .constants import EPSILON_0, MU_0
+from .derivatives import derivative_entries
+from .tensor import to_numpy
+from .tiled import assemble_strips, streamed_solve, tiled_solve
+
+
+class GridOperator:
+    """Fixed geometry, without keeping the full-grid COO products on the GPU."""
+
+    def __init__(self, simulation, polarization):
+        self.options = simulation.solver_options
+        self.polarization = polarization
+        self.omega, self.dl = simulation.omega, simulation.dL
+        self.pml = simulation.npml
+        self.phases = (simulation.bloch_x, simulation.bloch_y)
+        if simulation.complex_dtype != torch.complex128:
+            raise ValueError("Grid methods require float64 or complex128 material")
+        minimum = 20 if self.options.method == "streamed" else 5
+        if min(simulation.shape) < minimum:
+            raise ValueError(f"{self.options.method} requires at least {minimum} cells per axis")
+        self.derivatives = []
+        for axis, size in enumerate(simulation.shape):
+            entries = derivative_entries(
+                self.omega,
+                (size, 1),
+                (self.pml[axis], 0),
+                self.dl,
+                (self.phases[axis], 0.0),
+                device=simulation.device,
+                dtype=simulation.complex_dtype,
+            )
+            for weights, _ in entries[:2]:
+                self.derivatives.append(
+                    weights.reshape(2, size, 1) if axis == 0 else weights.reshape(2, 1, size)
+                )
+
+    def diff(self, index, z):
+        # Same diagonal and neighbor coefficients as derivative_entries, including Bloch seams.
+        diagonal, neighbor = self.derivatives[index]
+        shift = -1 if index % 2 == 0 else 1
+        return diagonal * z + neighbor * torch.roll(z, shift, index // 2 - 2)
+
+    def fields(self, eps, z):
+        iw = 1j * self.omega
+        if self.polarization == "ez":
+            return -self.diff(3, z) / (iw * MU_0), self.diff(1, z) / (iw * MU_0), z
+        xx = (eps + torch.roll(eps, 1, 1)) / 2
+        yy = (eps + torch.roll(eps, 1, 0)) / 2
+        return (
+            self.diff(2, z) / (iw * EPSILON_0 * xx),
+            -self.diff(0, z) / (iw * EPSILON_0 * yy),
+            z,
+        )
+
+    def material_term(self, eps, z):
+        """Only the terms of A(eps) z that depend on the material."""
+        if self.polarization == "ez":
+            return -EPSILON_0 * self.omega**2 * eps * z
+        xx = (eps + torch.roll(eps, 1, 1)) / 2
+        yy = (eps + torch.roll(eps, 1, 0)) / 2
+        return (self.diff(1, self.diff(0, z) / yy) + self.diff(3, self.diff(2, z) / xx)) / EPSILON_0
+
+    def solve(self, eps, rhs, adjoint):
+        if not torch.isfinite(rhs).all():
+            raise ValueError("Nonfinite grid source")
+        a = assemble_strips(
+            to_numpy(eps),
+            self.omega,
+            self.dl,
+            self.pml,
+            polarization=self.polarization,
+            phases=self.phases,
+        )
+        if adjoint:
+            a = a.getH().tocsr()
+        b = to_numpy(rhs).reshape(len(rhs), -1).T
+        if self.options.method == "streamed":
+            x = streamed_solve(
+                a, b, eps.shape, device=eps.device, memory_fraction=self.options.memory_fraction
+            )
+        else:
+            x = tiled_solve(a, b, eps.shape, device=eps.device)
+        for source, solution in zip(b.T, x.T, strict=True):
+            residual = np.linalg.norm(a @ solution - source)
+            bound = self.options.atol + self.options.rtol * np.linalg.norm(source)
+            if not np.isfinite(residual) or residual > bound:
+                raise RuntimeError(f"Grid solve residual {residual:.3e} exceeds {bound:.3e}")
+        return torch.as_tensor(x.T.reshape(rhs.shape), device=rhs.device)
+
+
+class GridSolve(torch.autograd.Function):
+    """Differentiate A x = b without recording elimination or host transfers."""
+
+    @staticmethod
+    def forward(eps, rhs, grid, adjoint):
+        return grid.solve(eps, rhs, adjoint)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        eps, _, ctx.grid, _ = inputs
+        ctx.save_for_backward(eps, output)
+        ctx.save_for_forward(eps, output)
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, grad_output):
+        eps, x = ctx.saved_tensors
+        adjoint = GridSolve.apply(eps, grad_output, ctx.grid, True)
+        grad_eps = None
+        if ctx.needs_input_grad[0]:
+            # The material is shared. In streamed mode only retain one source's
+            # derivative intermediates at a time, after the joint adjoint solve.
+            batch = 1 if ctx.grid.options.method == "streamed" else len(x)
+            grad_eps = torch.zeros_like(eps)
+            for start in range(0, len(x), batch):
+                section = slice(start, start + batch)
+                _, pullback = torch.func.vjp(
+                    lambda e, z=x[section]: ctx.grid.material_term(e, z), eps
+                )
+                grad_eps.sub_(pullback(adjoint[section])[0])
+                del pullback
+        return grad_eps, adjoint, None, None
+
+    @staticmethod
+    def jvp(ctx, d_eps, d_rhs, _grid, _adjoint):
+        eps, x = ctx.saved_tensors
+        rhs = torch.zeros_like(x) if d_rhs is None else d_rhs
+        if d_eps is not None:
+            _, change = torch.func.jvp(lambda e: ctx.grid.material_term(e, x), (eps,), (d_eps,))
+            rhs = rhs - change
+        return GridSolve.apply(eps, rhs, ctx.grid, False)

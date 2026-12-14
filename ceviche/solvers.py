@@ -14,6 +14,7 @@ import torch
 from .tensor import as_tensor, to_numpy
 
 ITERATIVE_METHODS = ("gmres", "bicgstab", "cg")
+GRID_METHODS = ("tiled", "streamed")
 
 
 @dataclass(frozen=True)
@@ -23,10 +24,23 @@ class SolverOptions:
     atol: float = 0.0
     maxiter: int = 2000
     restart: int = 80
+    memory_fraction: float | None = None
 
     def __post_init__(self):
-        if self.method not in ("auto", "pardiso", "scipy", "dense", "native", *ITERATIVE_METHODS):
+        if self.method not in (
+            "auto",
+            "pardiso",
+            "scipy",
+            "dense",
+            "native",
+            *ITERATIVE_METHODS,
+            *GRID_METHODS,
+        ):
             raise ValueError(f"Unknown solver method: {self.method}")
+        if self.memory_fraction is not None and (
+            self.method != "streamed" or not 0 < self.memory_fraction <= 1
+        ):
+            raise ValueError("memory_fraction in (0, 1] is only available for streamed solves")
         if (
             not math.isfinite(self.rtol)
             or not math.isfinite(self.atol)
@@ -307,6 +321,8 @@ class _SparseSolve(torch.autograd.Function):
 
 
 def sparse_solve(values, indices, b, *, options=None):
+    if options is not None and options.method in GRID_METHODS:
+        raise ValueError("Grid methods require fdfd_hz or fdfd_ez with a two-dimensional shape")
     values = as_tensor(values)
     b = as_tensor(b, device=values.device)
     dtype = torch.promote_types(values.dtype, b.dtype)

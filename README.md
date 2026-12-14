@@ -14,7 +14,7 @@ Electromagnetic Simulation Tools + Automatic Differentiation.  Code for paper [F
 
 - finite-difference time-domain (FDTD)
 
-Both use PyTorch tensors and support forward-mode and reverse-mode automatic differentiation. CPU FDFD uses PARDISO (double precision) or SciPy (single precision) with an implicit Torch derivative; CUDA FDFD uses Torch GMRES. FDTD runs entirely in Torch on the selected device.
+Both use PyTorch tensors and support forward-mode and reverse-mode automatic differentiation. FDFD defaults to PARDISO (double precision) or SciPy (single precision) on CPU and Torch GMRES on CUDA. Single-frequency FDFD also offers two tiled direct solvers. FDTD runs entirely in Torch on the selected device.
 
 This allows you to write code to solve your E&M problem, and then use automatic differentiation on your results.
 
@@ -122,10 +122,44 @@ CPU CG/BiCGSTAB use SciPy; their CUDA implementations stay in Torch and use
 Jacobi preconditioning. `solve_linear(A, b, iterative_method="bicgstab")` is also
 supported. Every solve checks the true residual; failure raises an error.
 `maxiter` limits iterations and `restart` controls the GMRES basis size.
-No solve silently moves CUDA data to CPU or expands a large sparse matrix
-into a dense one. Sparse FDFD solves
-support first-order reverse gradients and JVPs, not second-order derivatives
-or batched `vmap` solves. Single precision may need looser tolerances.
+CUDA iterations stay on the GPU. Sparse FDFD solves support first-order reverse
+gradients and JVPs. Higher derivatives and `vmap` are unsupported. Single
+precision may need looser tolerances.
+
+### Tiled direct solves
+
+For the standard single-frequency `fdfd_hz` and `fdfd_ez` stencils, use
+`solve_many` to solve several input ports at once. Each returned field has
+the same shape as the source batch, `(num_sources, Nx, Ny)`.
+
+```python
+from ceviche import SolverOptions, fdfd_hz
+
+options = SolverOptions(method="streamed", rtol=1e-9)
+sim = fdfd_hz(omega, dL, eps_r, npml, device="cuda", solver_options=options)
+ex, ey, hz = sim.solve_many(sources)
+```
+
+- `tiled` retains the local factors for back substitution. Each axis needs at least 5 cells.
+- `streamed` recomputes local factors for 16 regions and saves coarse separator
+  data in the system temporary directory during the solve. Each axis needs at
+  least 20 cells. For a shared process, leave `memory_fraction` unset. Setting
+  it temporarily caps the process-wide CUDA allocator on the selected device.
+
+Both methods share elimination across sources, preserve PML and Bloch phases,
+and check the residual for each source. Use `float64` or `complex128` materials.
+CSR assembly, indexing and residual checks use host memory. The selected Torch
+device runs dense block solves and field recovery. CUDA therefore involves
+host transfers. These methods skip full-grid COO derivative matrices and their
+`Dxf`, `Dxb`, `Dyf` and `Dyb` attributes. They work with `solve` for one source,
+support implicit first derivatives, and require explicit selection. Other
+single-frequency methods implement `solve_many` by looping over sources.
+
+For forward-only NumPy workflows, `ceviche.tiled` exposes `assemble_strips`,
+`tiled_solve` and `streamed_solve`. The last two accept a canonical complex128
+CSR matrix with the five periodic stencil entries per row in x-major order,
+complex128 right-hand sides of shape `(Nx * Ny, num_sources)`, and `(Nx, Ny)`.
+The caller checks the residual when using these low-level functions.
 
 `jacobian(fun, mode="reverse" | "forward" | "numerical")` returns a matrix
 with flattened outputs as rows and inputs as columns. Complex coordinates are

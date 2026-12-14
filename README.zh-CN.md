@@ -14,7 +14,7 @@
 
 - finite-difference time-domain（FDTD，时域有限差分法）
 
-两种求解器都使用 PyTorch 张量，支持 forward-mode 和 reverse-mode automatic differentiation（前向和反向自动微分）。在 CPU 上，FDFD 使用 PARDISO 进行双精度求解，使用 SciPy 进行单精度求解，并通过 Torch 实现隐式求导。在 CUDA 上，FDFD 使用 Torch 实现的 GMRES。FDTD 的全部计算都由 Torch 在所选设备上完成。
+两种求解器都使用 PyTorch 张量，支持前向和反向自动微分。FDFD 在 CPU 上默认使用 PARDISO 求解双精度系统，使用 SciPy 求解单精度系统，在 CUDA 上默认使用 Torch GMRES。单频 FDFD 还提供两种分块直接求解方法。FDTD 的全部计算都由 Torch 在所选设备上完成。
 
 你可以编写代码求解电磁问题，再利用自动微分计算结果对输入参数的导数。
 
@@ -93,7 +93,26 @@ print(eps.grad.norm().item())
 - `bicgstab` 适用于一般线性系统，内存开销较低，但对某些矩阵和右端项的组合可能发生数值中断。其隐式反向和前向导数方程使用 GMRES，以更可靠地处理稀疏右端项或以基向量为右端项的情形。
 - `cg` 仅适用于 Hermitian positive-definite（厄米正定）矩阵。一般 FDFD 系统并不满足这一条件。
 
-CPU 上的 CG 和 BiCGSTAB 使用 SciPy；CUDA 版本在 Torch 中运行，并使用 Jacobi 预条件。也可通过 `solve_linear(A, b, iterative_method="bicgstab")` 调用。每次求解都会检查 true residual（真实残差），检查失败时抛出错误。`maxiter` 限制迭代次数，`restart` 控制 GMRES 的基向量个数。求解过程不会隐式将 CUDA 数据移至 CPU，也不会将大型稀疏矩阵展开为稠密矩阵。稀疏 FDFD 求解支持一阶反向梯度和 JVP，不支持二阶导数或通过 `vmap` 批量求解。单精度计算可能需要放宽容差。
+CPU 上的 CG 和 BiCGSTAB 使用 SciPy。CUDA 迭代在 GPU 上通过 Torch 执行，并使用 Jacobi 预条件。也可通过 `solve_linear(A, b, iterative_method="bicgstab")` 调用。每次求解都会检查真实残差，检查失败时抛出错误。`maxiter` 限制迭代次数，`restart` 控制 GMRES 的基向量个数。稀疏 FDFD 求解支持一阶反向梯度和 JVP，不支持二阶导数或通过 `vmap` 批量求解。单精度计算可能需要放宽容差。
+
+### 分块直接求解
+
+单频 `fdfd_hz` 和 `fdfd_ez` 的标准五点差分算子可用 `solve_many` 一次求解多个输入端口。三个返回场分量的形状都与激励批次相同，均为 `(激励数, Nx, Ny)`。
+
+```python
+from ceviche import SolverOptions, fdfd_hz
+
+options = SolverOptions(method="streamed", rtol=1e-9)
+sim = fdfd_hz(omega, dL, eps_r, npml, device="cuda", solver_options=options)
+ex, ey, hz = sim.solve_many(sources)
+```
+
+- `tiled` 保留局部消元系数供回代使用，每个方向至少需要 5 个网格。
+- `streamed` 按 16 个分区重算局部系数，求解期间将上层分隔线的回代数据写入系统临时目录，每个方向至少需要 20 个网格。可用 `memory_fraction` 临时限制当前进程在指定 CUDA 设备上的显存分配比例。并发调用时建议保留默认值 `None`。
+
+两种方法共用各输入端口的消元过程，保留 PML 和 Bloch 相位，逐个检查激励的残差。介电常数使用 `float64` 或 `complex128`。CPU 负责 CSR 组装、索引和残差检查，所选 Torch 设备负责稠密分块求解和场重建，使用 CUDA 时会在主机与显卡之间传输数据。这两种方法省去全网格 COO 差分矩阵及 `Dxf`、`Dxb`、`Dyf`、`Dyb` 属性，支持单激励 `solve` 和一阶隐式求导，均需显式选择。其他单频后端的 `solve_many` 按激励依次求解。
+
+只需要前向结果的 NumPy 程序可以直接调用 `ceviche.tiled` 中的 `assemble_strips`、`tiled_solve` 和 `streamed_solve`。后两者接收按 x 主序排列、每行保留周期五点模板的规范 CSR 矩阵、形状为 `(Nx * Ny, 激励数)` 的右端项以及 `(Nx, Ny)`。矩阵与右端项均采用 `complex128`。使用这些底层函数时，调用方负责检查残差。
 
 通过 `jacobian(fun, mode="reverse" | "forward" | "numerical")` 求得的矩阵以展平后的输出分量为行、输入分量为列。复数坐标的实部和虚部交错排列，每个复数元素占用两个实数坐标。对于标量损失，优先使用 `torch.autograd.grad` 或 `loss.backward()` 直接求梯度，无需构造完整的 Jacobian。
 
