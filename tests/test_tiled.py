@@ -1,6 +1,7 @@
 """Hybrid direct FDFD backends against the independent COO/SciPy path."""
 
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -47,7 +48,7 @@ class TestTiled(unittest.TestCase):
                 return tuple(z.detach().cpu() for z in (*fields, *grads, *tangent))
 
             reference = evaluate("scipy", "cpu")
-            for method in ("tiled", "streamed"):
+            for method in ("tiled", "streamed", "resident"):
                 with self.subTest(method=method, polarization=cls.__name__, device=device):
                     result = evaluate(method, device)
                     for actual, expected in zip(result, reference, strict=True):
@@ -69,10 +70,30 @@ class TestTiled(unittest.TestCase):
         for shape in ((5, 7), (24, 24), (21, 49), (53, 21)):
             eps, sources = inputs(shape)
             ref = simulation(fdfd_hz, eps, "scipy").solve(sources[0])
-            for method in ("tiled",) if min(shape) < 20 else ("tiled", "streamed"):
+            for method in (
+                ("tiled", "resident") if min(shape) < 20 else ("tiled", "streamed", "resident")
+            ):
                 with self.subTest(method=method, shape=shape):
                     fields = simulation(fdfd_hz, eps, method).solve(sources[0])
                     torch.testing.assert_close(fields, ref, rtol=1e-9, atol=1e-12)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA unavailable")
+    def test_resident_reuses_layout_without_host_fields(self):
+        eps, sources = inputs((28, 31))
+        sim = simulation(fdfd_hz, eps.cuda(), "resident")
+        currents = sources.cuda().requires_grad_()
+        sim.solve_many(currents)
+        with (
+            patch("ceviche._grid_solve.to_numpy", side_effect=AssertionError),
+            patch("ceviche._resident._fronts", side_effect=AssertionError),
+            patch.object(torch.Tensor, "cpu", side_effect=AssertionError),
+        ):
+            sim.eps_r[1, 2] += 0.1
+            z = sim.solve_many(currents)[2]
+            self.assertEqual(sim.grid_stats["rows_updated"], 5)
+            grad = torch.autograd.grad(z.abs().square().sum(), currents)[0]
+            self.assertTrue(z.is_cuda and grad.is_cuda)
+            self.assertEqual(sim.grid_stats["rows_updated"], 0)
 
     def test_directional_derivative_of_real_material(self):
         eps, sources = inputs((21, 23))
@@ -100,6 +121,8 @@ class TestTiled(unittest.TestCase):
 
     def test_invalid_inputs_and_residual_limit(self):
         eps, sources = inputs((20, 20))
+        with self.assertRaisesRegex(RuntimeError, "residual"):
+            simulation(fdfd_hz, eps, "resident", rtol=1e-25).solve_many(sources)
         with self.assertRaisesRegex(ValueError, "float64"):
             simulation(fdfd_ez, eps.float(), "tiled")
         with self.assertRaisesRegex(ValueError, "at least 20"):

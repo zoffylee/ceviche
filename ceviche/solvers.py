@@ -14,7 +14,7 @@ import torch
 from .tensor import as_tensor, to_numpy
 
 ITERATIVE_METHODS = ("gmres", "bicgstab", "cg")
-GRID_METHODS = ("tiled", "streamed")
+GRID_METHODS = ("tiled", "streamed", "resident")
 
 
 @dataclass(frozen=True)

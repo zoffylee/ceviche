@@ -161,6 +161,12 @@ with its last snapshot and refreshes changed Ez diagonals or affected Hz
 rows, including periodic neighbors. Inspect `sim.grid_stats["rows_updated"]`
 after a solve. Allow extra storage and use separate instances for concurrent runs.
 
+`method="resident"` keeps the five-point coefficients, sources, elimination,
+recovery and residual checks on the selected device. It builds symbolic indices
+on the host once and always caches assembly. Scalar checks can synchronize
+CUDA. Budget space for whole batches of fronts. Use `streamed` if they do not fit.
+The same precision, shape and derivative rules as `tiled` apply.
+
 For forward-only NumPy workflows, `ceviche.tiled` exposes `assemble_strips`,
 `tiled_solve` and `streamed_solve`. The last two accept a canonical complex128
 CSR matrix with the five periodic stencil entries per row in x-major order,

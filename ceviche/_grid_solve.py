@@ -3,6 +3,7 @@
 import numpy as np
 import torch
 
+from ._resident import ResidentSystem
 from ._stencil import StencilCache
 from .constants import EPSILON_0, MU_0
 from .derivatives import derivative_entries
@@ -21,6 +22,7 @@ class GridOperator:
         self.phases = (simulation.bloch_x, simulation.bloch_y)
         self.stats = {}
         self.cache = None
+        self.resident = None
         if simulation.complex_dtype != torch.complex128:
             raise ValueError("Grid methods require float64 or complex128 material")
         minimum = 20 if self.options.method == "streamed" else 5
@@ -71,6 +73,15 @@ class GridOperator:
     def solve(self, eps, rhs, adjoint):
         if not torch.isfinite(rhs).all():
             raise ValueError("Nonfinite grid source")
+        if self.options.method == "resident":
+            with torch.inference_mode(False), torch.no_grad():
+                if self.cache is None:
+                    self.cache = StencilCache(self, eps.shape, eps.device, csr=False)
+                if self.resident is None:
+                    self.resident = ResidentSystem(eps.shape, self.cache.columns)
+                values = self.cache.update(eps)
+                self.stats["rows_updated"] = self.cache.rows_updated
+                return self.resident.solve(values, rhs, adjoint, self.options)
         if self.options.cache_assembly:
             with torch.inference_mode(False), torch.no_grad():
                 if self.cache is None:
