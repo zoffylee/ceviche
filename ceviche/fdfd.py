@@ -159,6 +159,37 @@ class fdfd(ABC):
         field = GridSolve.apply(self.eps_r, 1j * self.omega * sources, self._grid_operator, False)
         return self._grid_operator.fields(self.eps_r, field)
 
+    def project(self, sources_z, projections, *, direct=None):
+        """Return C A^-1 B - D by augmented partial factorization (resident only).
+
+        Sources and linear observation rows have shape (count, Nx, Ny).
+        B contains the usual 1j*omega source factor. C acts on the primary
+        field without implicit conjugation. D has shape (outputs, inputs).
+        First derivatives recompute the fields using implicit differentiation.
+        """
+        if self.solver_options.method != "resident" or self._grid_operator is None:
+            raise ValueError("project requires method='resident'")
+        from ._grid_solve import GridProjection
+
+        def batch(value, name):
+            data = as_tensor(value, device=self.device, dtype=self.complex_dtype)
+            if data.ndim != 3 or not len(data) or tuple(data.shape[1:]) != self.shape:
+                raise ValueError(f"Expected nonempty {name} with shape (count, Nx, Ny)")
+            return data
+
+        sources = batch(sources_z, "sources")
+        probes = batch(projections, "projections").flatten(1)
+        if not torch.isfinite(probes).all():
+            raise ValueError("Nonfinite projections")
+        if direct is not None:
+            direct = as_tensor(direct, device=self.device, dtype=self.complex_dtype)
+            if direct.shape != (len(probes), len(sources)) or not torch.isfinite(direct).all():
+                raise ValueError("Expected finite direct term with shape (outputs, inputs)")
+        response = GridProjection.apply(
+            self.eps_r, 1j * self.omega * sources, probes, self._grid_operator
+        )
+        return response if direct is None else response - direct
+
 
 class fdfd_ez(fdfd):
     _polarization = "ez"

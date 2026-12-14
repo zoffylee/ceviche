@@ -74,6 +74,24 @@ class Front:
                 dirty |= children[take]
         return dirty
 
+    def project(self, probes, child, transfer, solution):
+        """Eliminate the interior columns of the augmented observation rows."""
+        rows = probes.new_zeros((self.count, len(probes), self.size))
+        rows[:, :, : self.k] = probes[:, self.inside].permute(1, 0, 2)
+        if child is not None:
+            if self.k == self.size:
+                n = self.size - 1
+                rows[:, :, 1:] += child[:, :, :n] + child[:, :, n:]
+            else:
+                for take, dest in self.links:
+                    rows[:, :, dest] += child[take]
+        interior = rows[:, :, : self.k]
+        # Cb <- Cb - Ci Aii^-1 Aib. Accumulate the negative Schur complement
+        # of the output/source corner directly, summed over disjoint interiors.
+        contribution = (interior @ solution).sum(0)
+        boundary = None if transfer is None else rows[:, :, self.k :] - interior @ transfer
+        return boundary, contribution
+
 
 def _fronts(shape, device):
     """Build symbolic indices once, without inspecting material or source data."""
@@ -181,7 +199,7 @@ class ResidentSystem:
         self.transpose = 5 * columns + columns.new_tensor([0, 2, 1, 4, 3])
         self.snapshots = {}
 
-    def solve(self, values, rhs, adjoint, options, stats):
+    def solve(self, values, rhs, adjoint, options, stats, projections=None):
         if adjoint:
             values = values.flatten()[self.transpose].conj()
         flat = values.flatten()
@@ -189,6 +207,11 @@ class ResidentSystem:
         sources = torch.cat((b, b.new_zeros((1, b.shape[1]))))
         child = None
         history = []
+        observation = None
+        if projections is not None:
+            probes = torch.cat((projections, projections.new_zeros((len(projections), 1))), dim=1)
+            response = b.new_zeros((len(probes), b.shape[1]))
+            ok = torch.ones((), dtype=torch.bool, device=b.device)
         # Remove the entry while modifying factors. Never reuse a partial update
         # after a failed factorization or residual check.
         cached = self.snapshots.pop(adjoint, None)
@@ -197,7 +220,7 @@ class ResidentSystem:
         if cached is not None:
             changed = (cached[0] != values).any(1)
             changed = torch.cat((changed, changed.new_zeros(1)))
-        stats.update(blocks_factored=0, blocks_reused=0)
+        stats.update(blocks_factored=0, blocks_reused=0, recovered_fields=0)
         for level, front in enumerate(self.fronts):
             ids = None
             if changed is not None:
@@ -206,10 +229,11 @@ class ResidentSystem:
             count = front.count if ids is None else ids.numel()
             stats["blocks_factored"] += count
             stats["blocks_reused"] += front.count - count
-            a = front.matrix(flat) if count else None
+            a = front.matrix(flat) if count or projections is not None else None
             f = front.rhs(sources)
             front.merge(a, f, child)
             k = front.k
+            transfer = None
             if options.reuse_fixed:
                 if ids is None:
                     factors.append(Factors.build(a, k))
@@ -227,20 +251,40 @@ class ResidentSystem:
                 solved = _solve(a[:, :k, :k], torch.cat((a[:, :k, k:], f[:, :k]), dim=2))
                 transfer, solution = solved.split([front.size - k, b.shape[1]], dim=2)
                 child = (a[:, k:, k:] - a[:, k:, :k] @ transfer, f[:, k:] - a[:, k:, :k] @ solution)
-            if k != front.size:
+            if projections is not None:
+                # Without volume recovery there is no global field residual.
+                # Check the local right-hand sides including the final separator.
+                assert a is not None
+                residual = a[:, :k, :k] @ solution - f[:, :k]
+                error = torch.linalg.vector_norm(residual, dim=1)
+                bound = options.atol + options.rtol * torch.linalg.vector_norm(f[:, :k], dim=1)
+                ok &= (torch.isfinite(error) & (error <= bound)).all()
+                observation, partial = front.project(probes, observation, transfer, solution)
+                response.add_(partial)
+            elif k != front.size:
                 history.append((front, transfer, solution))
+        if projections is not None:
+            if not (ok & torch.isfinite(response).all()):
+                raise RuntimeError("APF local residual or finite response check failed")
+            result = response
+        else:
+            result = self.recover(sources, history, solution)
+            residual = (values[:, :, None] * result[self.columns]).sum(1) - b
+            error = torch.linalg.vector_norm(residual, dim=0)
+            bound = options.atol + options.rtol * torch.linalg.vector_norm(b, dim=0)
+            if not (torch.isfinite(error) & (error <= bound)).all():
+                raise RuntimeError("Resident grid residual exceeds tolerance")
+            stats["recovered_fields"] = len(rhs)
+            result = result.T.reshape(rhs.shape)
+        if options.reuse_fixed:
+            self.snapshots[adjoint] = (values.clone(), factors)
+        return result
+
+    def recover(self, sources, history, solution):
         field = torch.zeros_like(sources)
         for front, transfer, local in reversed(history + [(self.fronts[-1], None, solution)]):
             if transfer is not None:
                 local = local - transfer @ field[front.border]
             valid = front.valid
             field[front.inside[valid]] = local[valid]
-        x = field[:-1]
-        residual = (values[:, :, None] * x[self.columns]).sum(1) - b
-        error = torch.linalg.vector_norm(residual, dim=0)
-        bound = options.atol + options.rtol * torch.linalg.vector_norm(b, dim=0)
-        if not (torch.isfinite(error) & (error <= bound)).all():
-            raise RuntimeError("Resident grid residual exceeds tolerance")
-        if options.reuse_fixed:
-            self.snapshots[adjoint] = (values.clone(), factors)
-        return x.T.reshape(rhs.shape)
+        return field[:-1]

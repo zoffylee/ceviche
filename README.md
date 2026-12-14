@@ -174,6 +174,21 @@ Changing only the sources reuses the entire factorization. Forward and adjoint
 snapshots are independent. Inspect `blocks_factored` and `blocks_reused` in
 `sim.grid_stats`. This option increases persistent memory and benefits local edits.
 
+### Projected responses by augmented partial factorization
+
+With `method="resident"`, `sim.project(sources, probes, direct=D)` returns
+`C A⁻¹ B − D` in output-by-input order. Omit `direct` for zero D. Sources and
+probes are nonempty batches shaped `(count, Nx, Ny)`. B includes the usual
+`1j * omega` source factor. Each probe is a linear row of C on Hz or Ez.
+Supply any conjugation, mode weights and normalization in the row itself.
+D must match the output shape. Select rows and sources to request a submatrix.
+
+The [APF method](https://arxiv.org/abs/2205.07887) eliminates the grid from the
+augmented system. The forward pass skips field recovery and checks local RHS
+residuals and finite outputs. Use `solve_many` to check full-field residuals.
+First-order gradients and JVPs recompute fields through the implicit solver.
+`reuse_fixed=True` also works when only sources or probes change.
+
 For forward-only NumPy workflows, `ceviche.tiled` exposes `assemble_strips`,
 `tiled_solve` and `streamed_solve`. The last two accept a canonical complex128
 CSR matrix with the five periodic stencil entries per row in x-major order,

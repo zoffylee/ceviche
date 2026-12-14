@@ -70,7 +70,18 @@ class GridOperator:
         yy = (eps + torch.roll(eps, 1, 0)) / 2
         return (self.diff(1, self.diff(0, z) / yy) + self.diff(3, self.diff(2, z) / xx)) / EPSILON_0
 
-    def solve(self, eps, rhs, adjoint):
+    def material_gradient(self, eps, x, adjoint):
+        # In streamed mode only retain one source's derivative intermediates.
+        batch = 1 if self.options.method == "streamed" else len(x)
+        grad_eps = torch.zeros_like(eps)
+        for start in range(0, len(x), batch):
+            section = slice(start, start + batch)
+            pullback = torch.func.vjp(lambda e, z=x[section]: self.material_term(e, z), eps)[1]
+            grad_eps.sub_(pullback(adjoint[section])[0])
+            del pullback
+        return grad_eps
+
+    def solve(self, eps, rhs, adjoint, projections=None):
         if not torch.isfinite(rhs).all():
             raise ValueError("Nonfinite grid source")
         if self.options.method == "resident":
@@ -81,7 +92,9 @@ class GridOperator:
                     self.resident = ResidentSystem(eps.shape, self.cache.columns)
                 values = self.cache.update(eps)
                 self.stats["rows_updated"] = self.cache.rows_updated
-                return self.resident.solve(values, rhs, adjoint, self.options, self.stats)
+                return self.resident.solve(
+                    values, rhs, adjoint, self.options, self.stats, projections
+                )
         if self.options.cache_assembly:
             with torch.inference_mode(False), torch.no_grad():
                 if self.cache is None:
@@ -136,17 +149,7 @@ class GridSolve(torch.autograd.Function):
         adjoint = GridSolve.apply(eps, grad_output, ctx.grid, True)
         grad_eps = None
         if ctx.needs_input_grad[0]:
-            # The material is shared. In streamed mode only retain one source's
-            # derivative intermediates at a time, after the joint adjoint solve.
-            batch = 1 if ctx.grid.options.method == "streamed" else len(x)
-            grad_eps = torch.zeros_like(eps)
-            for start in range(0, len(x), batch):
-                section = slice(start, start + batch)
-                pullback = torch.func.vjp(
-                    lambda e, z=x[section]: ctx.grid.material_term(e, z), eps
-                )[1]
-                grad_eps.sub_(pullback(adjoint[section])[0])
-                del pullback
+            grad_eps = ctx.grid.material_gradient(eps, x, adjoint)
         return grad_eps, adjoint, None, None
 
     @staticmethod
@@ -158,3 +161,51 @@ class GridSolve(torch.autograd.Function):
             change = torch.func.jvp(lambda e: ctx.grid.material_term(e, x), (eps,), (d_eps,))[1]
             rhs = rhs - change
         return GridSolve.apply(eps, rhs, ctx.grid, False)
+
+
+class GridProjection(torch.autograd.Function):
+    """APF primal with first derivatives from the implicit full-field solve."""
+
+    @staticmethod
+    def forward(eps, rhs, probes, grid):
+        return grid.solve(eps, rhs, False, probes)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        eps, rhs, probes, ctx.grid = inputs
+        ctx.save_for_backward(eps, rhs, probes)
+        ctx.save_for_forward(eps, rhs, probes)
+
+    @staticmethod
+    def _full(grid, eps, rhs, probes):
+        field = GridSolve.apply(eps, rhs, grid, False)
+        return probes @ field.flatten(1).T
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, grad_output):
+        eps, rhs, probes = ctx.saved_tensors
+        need_eps, need_rhs, need_probes = ctx.needs_input_grad[:3]
+        # The primal is required for material and probe derivatives. Source
+        # derivatives alone require just the adjoint with RHS C^H grad_output.
+        field = adjoint = grad_eps = grad_probes = None
+        if need_eps or need_probes:
+            field = GridSolve.apply(eps, rhs, ctx.grid, False)
+        if need_eps or need_rhs:
+            load = (probes.mH @ grad_output).T.reshape_as(rhs)
+            adjoint = GridSolve.apply(eps, load, ctx.grid, True)
+        if need_eps:
+            grad_eps = ctx.grid.material_gradient(eps, field, adjoint)
+        if need_probes:
+            assert field is not None
+            grad_probes = grad_output @ field.flatten(1).conj()
+        return grad_eps, adjoint if need_rhs else None, grad_probes, None
+
+    @staticmethod
+    def jvp(ctx, *grad_inputs):
+        args = ctx.saved_tensors
+        tangents = tuple(
+            torch.zeros_like(x) if d is None else d
+            for x, d in zip(args, grad_inputs[:3], strict=True)
+        )
+        return torch.func.jvp(lambda *xs: GridProjection._full(ctx.grid, *xs), args, tangents)[1]
