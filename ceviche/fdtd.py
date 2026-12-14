@@ -1,4 +1,4 @@
-"""Yee FDTD with functional time steps and optional exact checkpointing."""
+"""Yee FDTD with checkpointed and reversible differentiation."""
 
 import math
 
@@ -12,6 +12,7 @@ AXES = "xyz"
 STATE_KEYS = tuple(
     prefix + axis for prefix in ["E", "H", "D", "ICE", "IH", "ICH", "ID"] for axis in AXES
 )
+PML_KEYS = STATE_KEYS[3:9]  # H and D, in component order
 
 
 def curl(fields, axis, dl, forward):
@@ -179,8 +180,8 @@ class fdtd:
             setattr(self, key, value)
         self.fields = {key: state[key] for key in STATE_KEYS[:9]}
 
-    def _step(self, state, source, coefficients, spacing=None):
-        spacing = self.dL if spacing is None else spacing
+    @staticmethod
+    def _step(state, source, coefficients, spacing):
         old = dict(zip(STATE_KEYS, state))
         new = dict(old)
         e = [old["E" + a] for a in AXES]
@@ -213,7 +214,7 @@ class fdtd:
             if tuple(value.shape) != self.grid_shape:
                 raise ValueError(f"Source shape must be {self.grid_shape}")
             source.append(value)
-        self._state = self._step(self._state, source, self._coeffs)
+        self._state = self._step(self._state, source, self._coeffs, self.dL)
         self.t_index += 1
         self._publish()
         return self.fields
@@ -224,16 +225,20 @@ class fdtd:
             raise ValueError("FDTD sources must be real and finite")
         return value.to(self.dtype)
 
-    def run(self, sources, *, checkpoint_steps=0, reset=True):
+    def run(self, sources, *, checkpoint_steps=0, reset=True, reversible=False):
         """Run a dict of Jx/Jy/Jz arrays shaped (steps, Nx, Ny, Nz).
 
         Checkpointing recomputes complete state segments, preserving the full
-        gradient. Sources and coefficient graphs must not be mutated before backward.
+        gradient. With reversible=True, first-order reverse mode reconstructs
+        the lossless interior and replays the PML. This requires reset=True
+        and checkpoint_steps=0. Keep sources and coefficients intact until backward.
         """
         if not sources or set(sources) - {"Jx", "Jy", "Jz"}:
             raise ValueError("Provide one or more Jx/Jy/Jz source sequences")
         if int(checkpoint_steps) != checkpoint_steps or checkpoint_steps < 0:
             raise ValueError("checkpoint_steps must be a nonnegative integer")
+        if reversible and (checkpoint_steps or not reset):
+            raise ValueError("reversible=True requires reset=True and checkpoint_steps=0")
         inputs = {k: self._source_tensor(v) for k, v in sources.items()}
         first = next(iter(inputs.values()))
         if first.ndim != 4 or tuple(first.shape[1:]) != self.grid_shape:
@@ -242,6 +247,17 @@ class fdtd:
             raise ValueError("All source sequences must have matching shapes")
         if reset:
             self.initialize_fields()
+        if reversible:
+            if first.shape[0]:
+                # Missing components are constant views, not dense time histories.
+                empty = first.new_zeros(()).expand_as(first)
+                currents = tuple(inputs.get("J" + a, empty) for a in AXES)
+                args = (*self._coeffs["eps"], *currents)
+                record = torch.is_grad_enabled() and any(t.requires_grad for t in args)
+                self._state = _Reversible.apply(self, record, *args)
+                self.t_index += first.shape[0]
+            self._publish()
+            return self.fields
         currents = torch.stack([inputs.get("J" + a, torch.zeros_like(first)) for a in AXES], dim=1)
         coefficients = self._coeffs
         spacing = self.dL
@@ -262,3 +278,104 @@ class fdtd:
         self.t_index += first.shape[0]
         self._publish()
         return self.fields
+
+
+def _pml_indices(sigmas):
+    # Use the actual staggered conductivities, including edges and corners.
+    x, y, z = sigmas
+    return ((x != 0) | (y != 0) | (z != 0)).flatten().nonzero().flatten()
+
+
+def _previous_state(state, source, coefficients, spacing, indices, traces, t):
+    """Recover state t from t+1. Only the lossless cells use the inverse curl update."""
+    if t == 0:
+        return tuple(torch.zeros_like(field) for field in state)
+
+    def restore(field, family, axis):
+        index = indices[family]
+        if index.numel():
+            field = field.contiguous()
+            field.view(-1).index_copy_(0, index, traces[family][t - 1, axis])
+        return field
+
+    new = dict(zip(STATE_KEYS, state))
+    old = {}
+    # Undo D before H. The old E, including its PML values, enters curl(E).
+    h = [new["H" + a] for a in AXES]
+    for i, a in enumerate(AXES):
+        ch = curl(h, i, spacing, False)
+        d = new["D" + a] - source[i] - coefficients["D" + a][1] * ch
+        old["D" + a] = restore(d, 1, i)
+        old["E" + a] = old["D" + a] / coefficients["eps"][i]
+        old["ICH" + a] = new["ICH" + a] - ch
+        old["ID" + a] = new["ID" + a] - old["D" + a]
+    e = [old["E" + a] for a in AXES]
+    for i, a in enumerate(AXES):
+        ce = curl(e, i, spacing, True)
+        h_old = new["H" + a] - coefficients["H" + a][1] * ce
+        old["H" + a] = restore(h_old, 0, i)
+        old["ICE" + a] = new["ICE" + a] - ce
+        old["IH" + a] = new["IH" + a] - old["H" + a]
+    return tuple(old[key] for key in STATE_KEYS)
+
+
+class _Reversible(torch.autograd.Function):
+    """Replay the primal trajectory backwards and differentiate one forward step at a time."""
+
+    @staticmethod
+    def forward(ctx, sim, record, *args):
+        currents = args[3:]
+        steps = len(currents[0])
+        state = sim._state
+        indices = (_pml_indices(sim._sig_h), _pml_indices(sim._sig_d)) if record else ()
+        traces = tuple(state[0].new_empty((steps - 1, 3, ix.numel())) for ix in indices)
+        for t in range(steps):
+            source = tuple(j[t] for j in currents)
+            state = fdtd._step(state, source, sim._coeffs, sim.dL)
+            if record and t < steps - 1:
+                # E follows from D. All four integral fields can be undone by
+                # subtraction once H and D have been recovered.
+                for k, index in enumerate(indices):
+                    if index.numel():
+                        for i in range(3):
+                            field = state[3 + 3 * k + i]
+                            torch.index_select(field.flatten(), 0, index, out=traces[k][t, i])
+        if record:
+            # No reference to the mutable simulator survives into backward.
+            ctx.spacing = sim.dL
+            factors = (c for key in PML_KEYS for c in sim._coeffs[key])
+            ctx.save_for_backward(*args, *indices, *traces, *state, *factors)
+        return state
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, *adjoint):
+        saved = iter(ctx.saved_tensors)
+        eps = tuple(next(saved).detach().requires_grad_() for _ in AXES)
+        currents = tuple(next(saved) for _ in AXES)
+        indices = next(saved), next(saved)
+        traces = next(saved), next(saved)
+        state = tuple(next(saved) for _ in STATE_KEYS)
+        coefficients = {key: tuple(next(saved) for _ in range(4)) for key in PML_KEYS}
+        coefficients["eps"] = eps
+        grad_eps = tuple(torch.zeros_like(x) for x in eps)
+        grad_j = tuple(torch.empty_like(j) if j.requires_grad else None for j in currents)
+
+        for t in reversed(range(len(currents[0]))):
+            source = tuple(j[t].detach().requires_grad_() for j in currents)
+            state = _previous_state(state, source, coefficients, ctx.spacing, indices, traces, t)
+            # Time reversal supplies the primal values only. The adjoint is
+            # the VJP of the original step, including all lossy PML terms.
+            with torch.enable_grad():
+                for field in state:
+                    field.requires_grad_()
+                outputs = fdtd._step(state, source, coefficients, ctx.spacing)
+                grads = torch.autograd.grad(outputs, (*state, *eps, *source), adjoint)
+                del outputs
+            adjoint = grads[:-6]
+            for total, delta in zip(grad_eps, grads[-6:-3]):
+                total.add_(delta)
+            for history, delta in zip(grad_j, grads[-3:]):
+                if history is not None:
+                    history[t].copy_(delta)
+        return None, None, *grad_eps, *grad_j

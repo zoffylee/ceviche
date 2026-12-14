@@ -178,6 +178,26 @@ assigning `eps_r` starts a new trajectory. Do not mutate source tensors before
 backward. Multiple backward calls through the same trajectory follow normal
 PyTorch graph-lifetime rules.
 
+For first-order reverse differentiation of long runs, enable reversible replay.
+Set `requires_grad=True` on the permittivity and/or source history before use.
+
+```python
+sim = fdtd(eps, dL, [px, py, pz])
+fields = sim.run({"Jz": sources}, reversible=True)
+fields["Ez"].square().sum().backward()
+```
+
+The forward pass keeps the final state and the H and D samples in the PML.
+Backward reconstructs the interior in reverse time and differentiates each
+original forward step, including the PML. This trades computation for memory.
+For T steps, N grid cells and B cells affected by the PML, the stored field
+history takes O(N + T B) space. Dense source arrays and their requested
+gradients still take O(T N) space. Check accuracy against a short ordinary
+run when using single precision or very long trajectories.
+
+Reversible runs require `reset=True` and `checkpoint_steps=0`. Use the
+default unrolled mode for JVPs or higher derivatives.
+
 `adam_optimize` uses native Torch Adam; `jac=None` computes a gradient from
 the objective, a callable supplies a gradient, and `jac=True` means the objective
 returns `(loss, gradient)`. Bounds project each update; callbacks receive

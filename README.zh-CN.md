@@ -118,6 +118,18 @@ ex, ey, hz = sim.solve_many(sources)
 
 `fdtd(eps, dL, [px, py, pz])` 支持正实数介电常数和实数电流源。`forward(Jz=source)` 推进一个时间步，并返回包含场分量的字典。`run({"Jz": sources}, checkpoint_steps=32)` 接收形状为 `(steps, Nx, Ny, Nz)` 的源时间序列，返回最终场。Checkpointing（检查点重计算）在反向求导时按段重新计算完整状态，以减少需要保存的中间量。计算前向 JVP 时使用 `checkpoint_steps=0`。`run` 默认重置仿真，设置 `reset=False` 可从当前状态继续。调用 `initialize_fields()` 或给 `eps_r` 赋值会开始新的仿真轨迹。反向传播前应保持源张量的内容不变。在同一轨迹上多次调用反向传播时，遵循 PyTorch 的计算图生命周期规则。
 
+长时间序列的一阶反向求导可以启用可逆反传。先在需要求导的介电常数或源张量上设置 `requires_grad=True`。
+
+```python
+sim = fdtd(eps, dL, [px, py, pz])
+fields = sim.run({"Jz": sources}, reversible=True)
+fields["Ez"].square().sum().backward()
+```
+
+前向计算保留最终状态及各步 PML 区域的 H 和 D。反传时逆序重建内部场，逐步对包含 PML 的原始更新式求导。重建需要额外计算。设总步数为 T、网格数为 N、受 PML 影响的网格数为 B，场历史占用 O(N + T B) 空间。稠密源序列及其所需梯度仍占用 O(T N) 空间。采用单精度或很长的序列时，建议先在较短的序列上用常规反传核对误差。
+
+可逆模式要求 `reset=True` 且 `checkpoint_steps=0`。前向 JVP 或高阶求导请使用默认展开模式。
+
 `adam_optimize` 使用 Torch 原生 Adam 优化器。设为 `jac=None` 时，从目标函数自动求梯度；传入可调用对象时，由该对象提供梯度；设为 `jac=True` 时，目标函数需返回 `(loss, gradient)`。指定上下界后，每次更新都将参数投影到允许范围内。回调函数在更新前接收 `(iteration, loss_history, detached_parameters)`。
 
 `modes.get_modes` 和 `modes.insert_mode` 都通过 SciPy 在 CPU 上执行不可微的预处理，即使其余仿真在 CUDA 上运行也是如此。输入的介电常数必须已与计算图分离（detached），返回张量位于输入设备上。
