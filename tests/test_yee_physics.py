@@ -1,10 +1,12 @@
 """Physical invariants on the staggered lattice, independent of solver gradients."""
 
+import math
 import unittest
 
 import torch
 
 from ceviche import fdtd
+from ceviche.constants import C_0, EPSILON_0
 from ceviche.utils import grid_center_to_xyz, grid_xyz_to_center
 
 
@@ -72,6 +74,45 @@ class TestYeePhysics(unittest.TestCase):
             gradients.append(torch.autograd.grad(loss, (eps, *sources.values())))
         for direct, replay in zip(*gradients):
             torch.testing.assert_close(direct, replay, rtol=1e-10, atol=1e-10)
+
+    def test_discrete_pml_frequency_response(self):
+        # q is a one-step delay. Compare the transfer function of the
+        # actual two running sums against the bilinear UPML stretch.
+        sim = fdtd(torch.ones((8, 7, 6), dtype=torch.float64), 23e-9, (3, 2, 1))
+        for phase in (0.08, 0.7, 2.2):
+            q = complex(torch.exp(torch.tensor(-1j * phase, dtype=torch.complex128)))
+            integral = sim.dt * (1 + q) / (2 * (1 - q))
+            for family, sign in (("H", -1), ("D", 1)):
+                for i, axis in enumerate("xyz"):
+                    key = family + axis
+                    factors = [1 + s * integral / EPSILON_0 for s in sim._sigmas[key]]
+                    sj, sk = factors[(i + 1) % 3], factors[(i + 2) % 3]
+                    expected = factors[i] / (sj * sk)
+                    u, v, r, t = sim._coeffs[key]
+                    response = (v + r / (1 - q)) / (1 - u * q - t * q / (1 - q))
+                    observed = response * (1 - q) / (sign * C_0 * sim.dt)
+                    torch.testing.assert_close(observed, expected, rtol=1e-12, atol=1e-12)
+
+    def test_pml_pulse_against_expanded_domain(self):
+        # Include oblique incidence at corners and both H components.
+        # In the larger domain even a vacuum wave cannot wrap back into
+        # the 31x31 observation window in 420 steps (121.25 cells).
+        def trace(size, width):
+            eps = torch.ones((size, size, 1), dtype=torch.float64)
+            sim = fdtd(eps, 23e-9, (width, width, 0))
+            j = torch.zeros_like(eps)
+            mid = size // 2
+            j[mid, mid] = 1
+            view = slice(mid - 15, mid + 16)
+            history = []
+            for t in range(-52, 368):
+                pulse = math.exp(-0.5 * (t / 13) ** 2) * math.sin(0.15 * t)
+                history.append(sim.forward(Jz=j * pulse)["Ez"][view, view, 0].clone())
+            return torch.stack(history)
+
+        reference = trace(181, 0)
+        error = (trace(73, 16) - reference).norm() / reference.norm()
+        self.assertLess(error.item(), 1e-5)
 
     def test_dielectric_box_3d(self):
         for axis, name in enumerate("xyz"):

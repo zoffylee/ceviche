@@ -138,23 +138,18 @@ class fdtd:
         for prefix, sign in [("H", -1), ("D", 1)]:
             for axis in range(3):
                 sigmas = self._sigmas[prefix + AXES[axis]]
-                own = sigmas[axis]
-                sj, sk = sigmas[(axis + 1) % 3], sigmas[(axis + 2) % 3]
-                denom = (
-                    1 / self.dt
-                    + (sj + sk) / (2 * EPSILON_0)
-                    + sj * sk * self.dt / (4 * EPSILON_0**2)
-                )
+                # For p = d/dt and a_i = sigma_i / eps0 the UPML transfer
+                # from signed c*curl to F_i is (p+a_i)/((p+a_j)(p+a_k)).
+                # Center both integrals in time. The running curl sum includes
+                # the current sample, the field sum ends at the old sample.
+                a, b, c = (sigmas[(axis + k) % 3] * (self.dt / (2 * EPSILON_0)) for k in range(3))
+                denom = (1 + b) * (1 + c)
+                scale = sign * C_0 * self.dt / denom
                 coefficients[prefix + AXES[axis]] = (
-                    (
-                        1 / self.dt
-                        - (sj + sk) / (2 * EPSILON_0)
-                        - sj * sk * self.dt / (4 * EPSILON_0**2)
-                    )
-                    / denom,
-                    sign * C_0 / denom,
-                    sign * C_0 * self.dt * own / EPSILON_0 / denom,
-                    -self.dt * sj * sk / EPSILON_0**2 / denom,
+                    (1 - b) * (1 - c) / denom,
+                    scale * (1 - a),
+                    scale * (2 * a),
+                    -4 * b * c / denom,
                 )
         # curl(E) uses forward differences. E_i and D_i live half a cell
         # ahead of the material node along i, including the periodic seam.

@@ -268,6 +268,8 @@ fields["Ez"].square().sum().backward()
 
 PML thickness counts cells inward from each outer face. Conductivities are
 sampled separately at each staggered H and D location on all three axes.
+The uniaxial PML uses trapezoidal time integration for both the field
+and the curl histories. Keep physical sources and probes outside the layers.
 The forward pass keeps the final state and the affected samples of each
 H and D component in the PML, including edges and corners.
 Backward reconstructs the interior in reverse time and differentiates each
