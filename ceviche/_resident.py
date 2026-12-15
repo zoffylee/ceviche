@@ -86,10 +86,12 @@ class Front:
                     rows[:, :, dest] += child[take]
         return rows
 
-    def project(self, probes, child, transfer, solution):
+    def project(self, probes, child, transfer, solution, tape=None):
         """Eliminate the interior columns of the augmented observation rows."""
         rows = self.observations(probes, child)
         interior = rows[:, :, : self.k]
+        if tape is not None:
+            tape.extend((solution, interior.clone()))
         # Cb <- Cb - Ci Aii^-1 Aib. Accumulate the negative Schur complement
         # of the output/source corner directly, summed over disjoint interiors.
         contribution = (interior @ solution).sum(0)
@@ -203,7 +205,7 @@ class ResidentSystem:
         self.transpose = 5 * columns + columns.new_tensor([0, 2, 1, 4, 3])
         self.snapshots = {}
 
-    def solve(self, values, rhs, adjoint, options, stats, projections=None):
+    def solve(self, values, rhs, adjoint, options, stats, projections=None, tape=None):
         shared_adjoint = adjoint and options.share_factors
         if adjoint and not shared_adjoint:
             values = values.flatten()[self.transpose].conj()
@@ -290,7 +292,7 @@ class ResidentSystem:
                 error = torch.linalg.vector_norm(residual, dim=1)
                 bound = options.atol + options.rtol * torch.linalg.vector_norm(f[:, :k], dim=1)
                 ok &= (torch.isfinite(error) & (error <= bound)).all()
-                observation, partial = front.project(probes, observation, transfer, solution)
+                observation, partial = front.project(probes, observation, transfer, solution, tape)
                 response.add_(partial)
             elif k != front.size:
                 history.append((front, transfer, solution))

@@ -176,6 +176,9 @@ class fdfd(ABC):
         field without implicit conjugation. D has shape (outputs, inputs).
         A boolean design_mask freezes material outside its support, including
         for JVPs. gradient="local" uses shared factors to restrict back substitution.
+        "augmented" and "rectangular" group sparse derivative terms. "schur"
+        saves condensed loads, "schur_replay" recomputes them during backward.
+        These alternatives require share_factors and fixed sources and probes.
         """
         if self.solver_options.method != "resident" or self._grid_operator is None:
             raise ValueError("project requires method='resident'")
@@ -197,7 +200,14 @@ class fdfd(ABC):
                 raise ValueError("Expected finite direct term with shape (outputs, inputs)")
         if type(group_size) is not int or group_size < 1:
             raise ValueError("group_size must be a positive integer")
-        if gradient not in ("implicit", "local", "augmented", "rectangular"):
+        if gradient not in (
+            "implicit",
+            "local",
+            "augmented",
+            "rectangular",
+            "schur",
+            "schur_replay",
+        ):
             raise ValueError("Unknown projection gradient")
         if gradient != "implicit" and not self.solver_options.share_factors:
             raise ValueError("This gradient requires share_factors=True")
@@ -207,6 +217,8 @@ class fdfd(ABC):
             if design_mask.shape != eps.shape or design_mask.dtype != torch.bool:
                 raise ValueError("design_mask must be boolean and match the material shape")
             eps = torch.where(design_mask, eps, eps.detach())
+        if gradient == "schur" and not torch.is_grad_enabled():
+            gradient = "schur_replay"
         response = GridProjection.apply(
             eps,
             1j * self.omega * sources,
@@ -216,6 +228,8 @@ class fdfd(ABC):
             gradient,
             group_size,
         )
+        if gradient == "schur":
+            response = response[0]
         return response if direct is None else response - direct
 
 

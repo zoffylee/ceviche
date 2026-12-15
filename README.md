@@ -213,6 +213,15 @@ sparse designs. Large masks may require many passes.
 quadratic self block. Check `groups`, `augmentation_rank` and `self_entries`
 in `grid_stats`. Smaller output products need not reduce elapsed time.
 
+`gradient="schur"` saves condensed source and observation blocks. Its
+first-order reverse sweep propagates a factored cotangent through separator
+merges and samples only the original five-point entries before discarding each
+level. `gradient="schur_replay"` recomputes the loads once with observations
+compressed by the upstream gradient. Both require `share_factors=True` and
+avoid full-grid field arrays for material-only gradients. They still visit
+every front and retain numerical factors. The design mask restricts the
+returned derivative, not the tree traversal.
+
 For forward-only NumPy workflows, `ceviche.tiled` exposes `assemble_strips`,
 `tiled_solve` and `streamed_solve`. The last two accept a canonical complex128
 CSR matrix with the five periodic stencil entries per row in x-major order,

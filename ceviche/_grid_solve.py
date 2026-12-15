@@ -88,14 +88,16 @@ class GridOperator:
         if cached is None or not torch.equal(cached[0], self.cache.update(eps)):
             self.solve(eps, rhs, False, probes)
         else:
+            self.stats.clear()
             self.stats.update(
                 rows_updated=0,
                 blocks_factored=0,
                 blocks_reused=sum(f.count for f in self.resident.fronts),
+                recovered_fields=0,
             )
         return self.resident.snapshots[False][1]
 
-    def solve(self, eps, rhs, adjoint, projections=None):
+    def solve(self, eps, rhs, adjoint, projections=None, tape=None):
         self.stats.clear()
         if not torch.isfinite(rhs).all():
             raise ValueError("Nonfinite grid source")
@@ -108,7 +110,7 @@ class GridOperator:
                 values = self.cache.update(eps)
                 self.stats["rows_updated"] = self.cache.rows_updated
                 return self.resident.solve(
-                    values, rhs, adjoint, self.options, self.stats, projections
+                    values, rhs, adjoint, self.options, self.stats, projections, tape
                 )
         if self.options.cache_assembly:
             with torch.inference_mode(False), torch.no_grad():
@@ -183,12 +185,19 @@ class GridProjection(torch.autograd.Function):
 
     @staticmethod
     def forward(eps, rhs, probes, grid, mask, gradient, group_size):
-        return grid.solve(eps, rhs, False, probes)
+        tape = [] if gradient == "schur" else None
+        result = grid.solve(eps, rhs, False, probes, tape)
+        return (result, *tape) if tape is not None else result
 
     @staticmethod
     def setup_context(ctx, inputs, output):
         eps, rhs, probes, ctx.grid, mask, ctx.gradient, ctx.group_size = inputs
-        ctx.save_for_backward(eps, rhs, probes, mask)
+        tape = output[1:] if ctx.gradient == "schur" else ()
+        ctx.aux = len(tape)
+        if tape:
+            ctx.mark_non_differentiable(*tape)
+            ctx.set_materialize_grads(False)
+        ctx.save_for_backward(eps, rhs, probes, mask, *tape)
         ctx.save_for_forward(eps, rhs, probes)
 
     @staticmethod
@@ -198,18 +207,22 @@ class GridProjection(torch.autograd.Function):
 
     @staticmethod
     @torch.autograd.function.once_differentiable
-    def backward(ctx, grad_output):
-        eps, rhs, probes, mask = ctx.saved_tensors
+    def backward(ctx, grad_output, *_aux):
+        eps, rhs, probes, mask, *saved = ctx.saved_tensors
         need_eps, need_rhs, need_probes = ctx.needs_input_grad[:3]
         if need_eps and not (need_rhs or need_probes) and ctx.gradient != "implicit":
             from ._apf import augmented_gradient, local_gradient
 
-            if mask is None:
+            if mask is None and ctx.gradient in ("local", "augmented", "rectangular"):
                 mask = torch.ones_like(eps, dtype=torch.bool)
             grid = ctx.grid
             factors = grid.projection_factors(eps, rhs, probes)
             args = (grid, eps, mask, rhs, probes, grad_output, factors)
-            if ctx.gradient == "local":
+            if ctx.gradient in ("schur", "schur_replay"):
+                from ._schur import schur_gradient
+
+                grad = schur_gradient(grid, eps, rhs, probes, grad_output, factors, saved)
+            elif ctx.gradient == "local":
                 grad = local_gradient(*args)
             else:
                 grad = augmented_gradient(*args, ctx.group_size, ctx.gradient == "rectangular")
@@ -240,4 +253,5 @@ class GridProjection(torch.autograd.Function):
             torch.zeros_like(x) if d is None else d
             for x, d in zip(args, grad_inputs[:3], strict=True)
         )
-        return torch.func.jvp(lambda *xs: GridProjection._full(ctx.grid, *xs), args, tangents)[1]
+        change = torch.func.jvp(lambda *xs: GridProjection._full(ctx.grid, *xs), args, tangents)[1]
+        return (change, *(None,) * ctx.aux) if ctx.aux else change

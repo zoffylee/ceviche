@@ -132,6 +132,8 @@ ex, ey, hz = sim.solve_many(sources)
 
 `gradient="rectangular"` 在同一遍消元中仅乘算和保存 `C A⁻¹ U` 与 `V A⁻¹ B`，跳过重复的正向响应与组宽平方大小的自响应块。`grid_stats` 提供分组数 `groups`、总秩 `augmentation_rank` 和自响应元素数 `self_entries`。乘法量减少不保证耗时下降。
 
+`gradient="schur"` 保存消元后的激励和观测块，沿分隔线逐层反向传播分解形式的梯度，每层只提取原始五点模板所需的系数导数。`gradient="schur_replay"` 在反向时用上游梯度压缩观测，再重算一次各层的右端项。两种模式均需 `share_factors=True`。仅求材料梯度时无须形成全局场数组，但仍需保留数值分解并访问全部分块。掩膜仅限制返回的材料导数。
+
 只需要前向结果的 NumPy 程序可以直接调用 `ceviche.tiled` 中的 `assemble_strips`、`tiled_solve` 和 `streamed_solve`。后两者接收按 x 主序排列、每行保留周期五点模板的规范 CSR 矩阵、形状为 `(Nx * Ny, 激励数)` 的右端项以及 `(Nx, Ny)`。矩阵与右端项均采用 `complex128`。使用这些底层函数时，调用方负责检查残差。
 
 通过 `jacobian(fun, mode="reverse" | "forward" | "numerical")` 求得的矩阵以展平后的输出分量为行、输入分量为列。复数坐标的实部和虚部交错排列，每个复数元素占用两个实数坐标。对于标量损失，优先使用 `torch.autograd.grad` 或 `loss.backward()` 直接求梯度，无需构造完整的 Jacobian。

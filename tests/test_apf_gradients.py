@@ -102,6 +102,26 @@ class TestPullback(unittest.TestCase):
             grads.append(torch.autograd.grad(value.real.sum(), self.e)[0])
         torch.testing.assert_close(*grads, rtol=1e-10, atol=1e-13)
 
+    def test_schur_vjp(self):
+        for method in ("schur", "schur_replay"):
+            stats = self.check_method(method)
+            self.assertEqual(
+                stats["replayed_levels"], stats["schur_levels"] if method == "schur_replay" else 0
+            )
+            self.check_functional(method)
+
+    def test_schur_interleaved_saved_loads(self):
+        e = (self.e + 0.01j).requires_grad_()
+        sim = simulation(fdfd_hz, e, reuse_fixed=True)
+        a = sim.project(self.j, self.c, gradient="schur")
+        sim.eps_r = e + 0.3
+        b = sim.project(self.j * 1j, self.c[:2], gradient="schur_replay")
+        actual = torch.autograd.grad(a.abs().sum() + b.imag.sum(), e)[0]
+        f = simulation(fdfd_hz, e).project(self.j, self.c)
+        h = simulation(fdfd_hz, e + 0.3).project(self.j * 1j, self.c[:2])
+        expected = torch.autograd.grad(f.abs().sum() + h.imag.sum(), e)[0]
+        self.assertLess(((actual - expected).norm() / expected.norm()).item(), 1e-8)
+
     def test_interleaved_and_empty(self):
         e = self.e.requires_grad_()
         sim = simulation(fdfd_hz, e, reuse_fixed=True)
