@@ -167,11 +167,16 @@ on the host once and always caches assembly. Scalar checks can synchronize
 CUDA. Budget space for whole batches of fronts. Use `streamed` if they do not fit.
 The same precision, shape and derivative rules as `tiled` apply.
 
+With `method="resident", share_factors=True`, forward and adjoint solves share
+the same LU factors and interface maps. The adjoint uses conjugate-transposed
+triangular solves. Changing the operator invalidates the snapshot. Enable
+`reuse_fixed` as well to retain Schur complements for partial updates.
+
 Set `reuse_fixed=True` with `method="resident"` to retain per-front LU factors,
 interface maps and Schur complements. Each solve compares operator rows with
 the preceding snapshot and invalidates incident fronts and their ancestors.
 Changing only the sources reuses the entire factorization. Forward and adjoint
-snapshots are independent. Inspect `blocks_factored` and `blocks_reused` in
+snapshots are independent unless shared. Inspect `blocks_factored` and `blocks_reused` in
 `sim.grid_stats`. This option increases persistent memory and benefits local edits.
 
 ### Projected responses by augmented partial factorization

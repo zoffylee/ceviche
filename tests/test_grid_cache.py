@@ -87,6 +87,30 @@ class TestAssembly(unittest.TestCase):
                 ref = make_sim(cls, eps, "scipy").solve_many(currents)
                 torch.testing.assert_close(z, ref, rtol=1e-9, atol=1e-11)
 
+    def test_shared_factor_adjoint_and_interleaved_material(self):
+        with self.assertRaisesRegex(ValueError, "share_factors"):
+            SolverOptions(method="tiled", share_factors=True)
+        for device in ["cpu"] + (["cuda"] if torch.cuda.is_available() else []):
+            for fixed in (True, False):
+                e = (self.eps + 0.02j).to(device).requires_grad_()
+                j = self.sources.to(device).requires_grad_()
+                sim = make_sim(fdfd_hz, e, "resident", share_factors=True, reuse_fixed=fixed)
+                ref = make_sim(fdfd_hz, e.detach().cpu().requires_grad_(), "scipy")
+                currents = j.detach().cpu().requires_grad_()
+                loss = ref.solve_many(currents)[2].abs().square().sum()
+                expected = torch.autograd.grad(loss, (ref.eps_r, currents))
+                for interleave in (False, True):
+                    sim.eps_r = e
+                    z = sim.solve_many(j)[2]
+                    if interleave:
+                        sim.eps_r = e.detach() + 0.25
+                        sim.solve(j[0])
+                    actual = torch.autograd.grad(z.abs().square().sum(), (e, j))
+                    self.assertEqual(sim.grid_stats["blocks_factored"] > 0, interleave)
+                    torch.testing.assert_close(
+                        tuple(v.cpu() for v in actual), expected, rtol=1e-9, atol=1e-12
+                    )
+
     def test_forward_and_adjoint_factor_caches_are_independent(self):
         sim = make_sim(fdfd_hz, self.eps, "resident", reuse_fixed=True)
         for step in range(3):

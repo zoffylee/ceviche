@@ -27,6 +27,7 @@ class SolverOptions:
     memory_fraction: float | None = None
     cache_assembly: bool = False
     reuse_fixed: bool = False
+    share_factors: bool = False
 
     def __post_init__(self):
         if self.method not in (
@@ -47,6 +48,8 @@ class SolverOptions:
             raise ValueError("cache_assembly requires a grid solver")
         if self.reuse_fixed and self.method != "resident":
             raise ValueError("reuse_fixed requires method='resident'")
+        if self.share_factors and self.method != "resident":
+            raise ValueError("share_factors requires method='resident'")
         if (
             not math.isfinite(self.rtol)
             or not math.isfinite(self.atol)

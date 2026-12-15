@@ -200,7 +200,8 @@ class ResidentSystem:
         self.snapshots = {}
 
     def solve(self, values, rhs, adjoint, options, stats, projections=None):
-        if adjoint:
+        shared_adjoint = adjoint and options.share_factors
+        if adjoint and not shared_adjoint:
             values = values.flatten()[self.transpose].conj()
         flat = values.flatten()
         b = rhs.flatten(1).T
@@ -214,10 +215,14 @@ class ResidentSystem:
             ok = torch.ones((), dtype=torch.bool, device=b.device)
         # Remove the entry while modifying factors. Never reuse a partial update
         # after a failed factorization or residual check.
-        cached = self.snapshots.pop(adjoint, None)
+        key = adjoint and not shared_adjoint
+        cached = self.snapshots.pop(key, None)
+        hit = cached is not None and torch.equal(cached[0], values)
+        if not hit and not options.reuse_fixed:
+            cached = None
         factors = [] if cached is None else cached[1]
         dirty = changed = None
-        if cached is not None:
+        if cached is not None and not hit:
             changed = (cached[0] != values).any(1)
             changed = torch.cat((changed, changed.new_zeros(1)))
         stats.update(blocks_factored=0, blocks_reused=0, recovered_fields=0)
@@ -226,24 +231,41 @@ class ResidentSystem:
             if changed is not None:
                 dirty = front.affected(changed, dirty)
                 ids = dirty.nonzero().flatten()
-            count = front.count if ids is None else ids.numel()
+            count = 0 if hit else front.count if ids is None else ids.numel()
             stats["blocks_factored"] += count
             stats["blocks_reused"] += front.count - count
-            a = front.matrix(flat) if count or projections is not None else None
+            use_lu_check = hit and not options.reuse_fixed and projections is not None
+            a = (
+                front.matrix(flat)
+                if count or (projections is not None and not use_lu_check)
+                else None
+            )
             f = front.rhs(sources)
             front.merge(a, f, child)
             k = front.k
             transfer = None
-            if options.reuse_fixed:
-                if ids is None:
+            if options.reuse_fixed or options.share_factors:
+                if count and ids is None:
                     factors.append(Factors.build(a, k))
                 elif count:
                     factors[level].update(ids, a, k)
                 factor = factors[level]
-                solution = torch.linalg.lu_solve(factor.lu, factor.pivots, f[:, :k])
-                if k != front.size:
+                if shared_adjoint:
+                    # S^H = Abb^H - (Aii^-1 Aib)^H Abi^H. Defer the
+                    # interior adjoint solve until boundary values are known.
+                    if k == front.size:
+                        solution = torch.linalg.lu_solve(factor.lu, factor.pivots, f, adjoint=True)
+                    else:
+                        solution = f[:, :k].clone()
+                        child = (factor.schur, f[:, k:] - factor.transfer.mH @ solution)
+                else:
+                    solution = torch.linalg.lu_solve(factor.lu, factor.pivots, f[:, :k])
+                if not shared_adjoint and k != front.size:
                     transfer = factor.transfer
                     child = (factor.schur, f[:, k:] - factor.coupling @ solution)
+                if not options.reuse_fixed and count:
+                    # Only the next level needs the Schur complement.
+                    factors[level] = factor._replace(schur=flat.new_empty(0))
             elif k == front.size:
                 solution = _solve(a, f)
             else:
@@ -254,8 +276,13 @@ class ResidentSystem:
             if projections is not None:
                 # Without volume recovery there is no global field residual.
                 # Check the local right-hand sides including the final separator.
-                assert a is not None
-                residual = a[:, :k, :k] @ solution - f[:, :k]
+                if use_lu_check:
+                    lu, pivots = factors[level][:2]
+                    p, lower, upper = torch.lu_unpack(lu, pivots)
+                    residual = p @ (lower @ (upper @ solution)) - f[:, :k]
+                else:
+                    assert a is not None
+                    residual = a[:, :k, :k] @ solution - f[:, :k]
                 error = torch.linalg.vector_norm(residual, dim=1)
                 bound = options.atol + options.rtol * torch.linalg.vector_norm(f[:, :k], dim=1)
                 ok &= (torch.isfinite(error) & (error <= bound)).all()
@@ -268,22 +295,32 @@ class ResidentSystem:
                 raise RuntimeError("APF local residual or finite response check failed")
             result = response
         else:
-            result = self.recover(sources, history, solution)
-            residual = (values[:, :, None] * result[self.columns]).sum(1) - b
+            result = self.recover(sources, history, solution, factors if shared_adjoint else None)
+            if shared_adjoint:
+                values_for_residual = flat[self.transpose].conj()
+            else:
+                values_for_residual = values
+            residual = (values_for_residual[:, :, None] * result[self.columns]).sum(1) - b
             error = torch.linalg.vector_norm(residual, dim=0)
             bound = options.atol + options.rtol * torch.linalg.vector_norm(b, dim=0)
             if not (torch.isfinite(error) & (error <= bound)).all():
                 raise RuntimeError("Resident grid residual exceeds tolerance")
             stats["recovered_fields"] = len(rhs)
             result = result.T.reshape(rhs.shape)
-        if options.reuse_fixed:
-            self.snapshots[adjoint] = (values.clone(), factors)
+        if options.reuse_fixed or options.share_factors:
+            self.snapshots[key] = (values.clone(), factors)
         return result
 
-    def recover(self, sources, history, solution):
+    def recover(self, sources, history, solution, adjoint_factors=None):
         field = torch.zeros_like(sources)
-        for front, transfer, local in reversed(history + [(self.fronts[-1], None, solution)]):
-            if transfer is not None:
+        for level, (front, transfer, local) in reversed(
+            list(enumerate(history + [(self.fronts[-1], None, solution)]))
+        ):
+            if adjoint_factors is not None and level < len(history):
+                factor = adjoint_factors[level]
+                rhs = local - factor.coupling.mH @ field[front.border]
+                local = torch.linalg.lu_solve(factor.lu, factor.pivots, rhs, adjoint=True)
+            elif transfer is not None:
                 local = local - transfer @ field[front.border]
             valid = front.valid
             field[front.inside[valid]] = local[valid]

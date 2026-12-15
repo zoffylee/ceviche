@@ -94,6 +94,18 @@ class TestProjection(unittest.TestCase):
             expected = torch.autograd.grad(full.abs().square().mean(), variable)[0]
             torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-11)
 
+    def test_shared_projected_and_adjoint_solves(self):
+        eps = self.eps.requires_grad_()
+        sim = simulation(fdfd_hz, eps, share_factors=True)
+        value = sim.project(self.j, self.c)
+        torch.testing.assert_close(sim.project(2 * self.j, self.c), 2 * value)
+        with patch("ceviche._resident.Factors.build", side_effect=AssertionError):
+            actual = torch.autograd.grad(value.abs().sum(), eps)[0]
+        ref = simulation(fdfd_hz, eps, "scipy")
+        target = self.c.flatten(1) @ ref.solve_many(self.j)[2].flatten(1).T
+        expected = torch.autograd.grad(target.abs().sum(), eps)[0]
+        torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-12)
+
     def test_validation(self):
         sim = simulation(fdfd_ez, self.eps)
         with self.assertRaisesRegex(ValueError, "resident"):

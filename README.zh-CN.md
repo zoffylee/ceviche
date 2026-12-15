@@ -116,7 +116,9 @@ ex, ey, hz = sim.solve_many(sources)
 
 `method="resident"` 在首次求解时从主机上传分块索引，后续五点系数、激励、消元、回代和残差检查均留在所选设备上，自动复用组装缓存。标量检查仍可触发同步。该模式按整层分配分块，显存不足时请选 `streamed`。精度、最小网格和导数支持与 `tiled` 一致。
 
-`method="resident", reuse_fixed=True` 保留各分块的 LU 因子、边界映射和舒尔补。每次比较算子快照，受影响的分块及其父级重新分解。仅改变激励时可复用全部分解。正向与伴随缓存独立。`sim.grid_stats` 中的 `blocks_factored` 和 `blocks_reused` 分别记录本次重新分解和复用的分块数。该选项增加常驻内存，适合局部修改。
+`method="resident", share_factors=True` 让正向和伴随共用 LU 因子和边界映射。伴随求解使用共轭转置三角回代。算子改变后重新分解，可叠加 `reuse_fixed=True` 实现局部更新。
+
+`method="resident", reuse_fixed=True` 保留各分块的 LU 因子、边界映射和舒尔补。每次比较算子快照，受影响的分块及其父级重新分解。仅改变激励时可复用全部分解。默认正向与伴随缓存独立。`sim.grid_stats` 中的 `blocks_factored` 和 `blocks_reused` 分别记录本次重新分解和复用的分块数。该选项增加常驻内存，适合局部修改。
 
 ### 增广部分分解与端口投影
 
