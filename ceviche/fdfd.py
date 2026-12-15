@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 import torch
 
 from .constants import EPSILON_0, MU_0
-from .derivatives import derivative_entries, product_pattern
+from .derivatives import derivative_entries, forward_edge_mean, product_pattern
 from .solvers import GRID_METHODS, SolverOptions, matvec, sparse_solve
 from .tensor import as_tensor, complex_dtype, real_dtype
 
@@ -108,9 +108,7 @@ class fdfd(ABC):
 
     def _grid_average_2d(self, eps):
         eps = eps.reshape(self.shape)
-        return ((eps + torch.roll(eps, 1, 1)) / 2).flatten(), (
-            (eps + torch.roll(eps, 1, 0)) / 2
-        ).flatten()
+        return forward_edge_mean(eps, 1).flatten(), forward_edge_mean(eps, 0).flatten()
 
     def _Ez_to_Hx_Hy(self, ez):
         return -self._mult(3, ez) / (1j * self.omega * MU_0), self._mult(1, ez) / (

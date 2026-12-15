@@ -89,7 +89,11 @@ print(eps.grad.norm().item())
 
 `fdfd_hz` returns `(Ex, Ey, Hz)`. Its matrix and recovered electric fields
 use the arithmetic mean of the adjacent relative permittivities at each Yee
-edge. A zero or nonfinite edge mean raises `ValueError` during assembly.
+edge. For cell-centered Hz and material samples, Ex uses the y and y+1
+samples and Ey uses x and x+1, matching the forward Hz differences.
+Recompute port modes and reference fields saved with the previous backward
+averages before comparing inhomogeneous structures.
+A zero or nonfinite edge mean raises `ValueError` during assembly.
 Finite nonzero means, including complex values, are used directly.
 
 On a one-cell axis with Bloch phase `φ`, the forward difference is

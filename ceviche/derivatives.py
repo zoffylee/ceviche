@@ -5,6 +5,11 @@ import torch
 from .constants import EPSILON_0, ETA_0
 
 
+def forward_edge_mean(eps, axis):
+    """Material at the midpoint of H[i+1] - H[i], including periodic seams."""
+    return (eps + eps.roll(-1, axis)) / 2
+
+
 def stretch(omega, dl, size, thickness, forward, *, device, dtype):
     if thickness == 0:
         return torch.ones(size, device=device, dtype=dtype)

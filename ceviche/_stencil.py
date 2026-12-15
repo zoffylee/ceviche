@@ -56,10 +56,10 @@ class StencilCache:
             i = ids // self.shape[1] if axis == 0 else ids % self.shape[1]
             d0, near, d1, far = (term[i] for term in path)
             if self.hz:
+                nxt = cols[:, 1 + 2 * axis]
                 prev = cols[:, 2 + 2 * axis]
-                prev2 = self.columns[prev, 2 + 2 * axis]
-                e0 = (flat[ids] + flat[prev]) / 2
-                e1 = (flat[prev] + flat[prev2]) / 2
+                e0 = (flat[ids] + flat[nxt]) / 2
+                e1 = (flat[prev] + flat[ids]) / 2
                 if ((e0 == 0) | (e1 == 0) | ~torch.isfinite(e0) | ~torch.isfinite(e1)).any():
                     raise ValueError(
                         "Hz requires finite, nonzero edge-averaged relative permittivity"
@@ -83,10 +83,10 @@ class StencilCache:
         else:
             changed = (self.last != flat).reshape(self.shape)
             if self.hz:
-                # D_b diag(2 / (eps[i] + eps[i-1])) D_f touches two preceding cells.
+                # The two incident edges affect this row and both adjacent rows.
                 affected = changed.clone()
                 for axis in (0, 1):
-                    affected |= changed.roll(1, axis) | changed.roll(2, axis)
+                    affected |= changed.roll(1, axis) | changed.roll(-1, axis)
                 changed = affected
             ids = changed.flatten().nonzero().flatten()
         self.rows_updated = ids.numel()

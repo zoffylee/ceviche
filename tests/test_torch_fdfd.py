@@ -56,14 +56,31 @@ class TestTorchFDFD(unittest.TestCase):
         hz = torch.randn_like(self.src)
         # Manufacture a periodic source from the two discrete curl equations.
         iw = 1j * self.omega
-        eps_x = (eps + eps.roll(1, 1)) / 2
-        eps_y = (eps + eps.roll(1, 0)) / 2
+        # Average the two endpoints of the very same Hz difference.
+        eps_x = (eps + torch.cat((eps[:, 1:], eps[:, :1]), dim=1)) / 2
+        eps_y = (eps + torch.cat((eps[1:], eps[:1]), dim=0)) / 2
         ex = (hz.roll(-1, 1) - hz) / (self.dl * iw * EPSILON_0 * eps_x)
         ey = -(hz.roll(-1, 0) - hz) / (self.dl * iw * EPSILON_0 * eps_y)
         source = (ex - ex.roll(1, 1) - ey + ey.roll(1, 0)) / self.dl - iw * MU_0 * hz
         fields = fdfd_hz(self.omega, self.dl, eps, [0, 0]).solve(source)
         for actual, expected in zip(fields, (ex, ey, hz)):
             torch.testing.assert_close(actual, expected, rtol=1e-10, atol=1e-10)
+
+    def test_hz_mirror_symmetry_at_dielectric_interfaces(self):
+        # A centered source in a dielectric box must excite an even Hz field.
+        # A homogeneous domain cannot distinguish the two averaging directions.
+        eps = torch.full((21, 21), 4.0, dtype=torch.float64)
+        eps[6:15, 6:15] = 8.0
+        src = torch.zeros_like(eps)
+        src[10, 10] = 1
+        for method in ("scipy", "tiled", "streamed", "resident"):
+            with self.subTest(method=method):
+                sim = fdfd_hz(
+                    self.omega, 23e-9, eps, [0, 0], solver_options=SolverOptions(method=method)
+                )
+                hz = sim.solve(src)[2]
+                for axis in (0, 1):
+                    self.assertLess(float((hz - hz.flip(axis)).norm() / hz.norm()), 1e-10)
 
     def test_hz_singular_edge_permittivity(self):
         sim = fdfd_hz(self.omega, self.dl, self.eps, [0, 0])

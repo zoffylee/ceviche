@@ -4,6 +4,7 @@ import torch
 
 from ._apf import _padded
 from .constants import EPSILON_0
+from .derivatives import forward_edge_mean
 
 
 def _replay(fronts, factors, rhs, probes, g):
@@ -48,9 +49,9 @@ def _material_vjp(grid, eps, negative_grad):
             minus = negative_grad[:, 2 + 2 * axis].reshape_as(eps)
             # Group by edge before distributing the derivative of the mean.
             dot = d0 * diagonal + near * plus + (d1 * diagonal + far * minus).roll(-1, axis)
-            mean = (eps + eps.roll(1, axis)) / 2
+            mean = forward_edge_mean(eps, axis)
             edge = (0.5 / EPSILON_0) * dot / mean.conj().square()
-            result += edge + edge.roll(-1, axis)
+            result += edge + edge.roll(1, axis)
     return result if eps.is_complex() else result.real
 
 

@@ -6,7 +6,7 @@ import torch
 from ._resident import ResidentSystem
 from ._stencil import StencilCache
 from .constants import EPSILON_0, MU_0
-from .derivatives import derivative_entries
+from .derivatives import derivative_entries, forward_edge_mean
 from .tensor import to_numpy
 from .tiled import assemble_strips, streamed_solve, tiled_solve
 
@@ -54,8 +54,7 @@ class GridOperator:
         iw = 1j * self.omega
         if self.polarization == "ez":
             return -self.diff(3, z) / (iw * MU_0), self.diff(1, z) / (iw * MU_0), z
-        xx = (eps + torch.roll(eps, 1, 1)) / 2
-        yy = (eps + torch.roll(eps, 1, 0)) / 2
+        xx, yy = forward_edge_mean(eps, 1), forward_edge_mean(eps, 0)
         return (
             self.diff(2, z) / (iw * EPSILON_0 * xx),
             -self.diff(0, z) / (iw * EPSILON_0 * yy),
@@ -66,8 +65,7 @@ class GridOperator:
         """Only the terms of A(eps) z that depend on the material."""
         if self.polarization == "ez":
             return -EPSILON_0 * self.omega**2 * eps * z
-        xx = (eps + torch.roll(eps, 1, 1)) / 2
-        yy = (eps + torch.roll(eps, 1, 0)) / 2
+        xx, yy = forward_edge_mean(eps, 1), forward_edge_mean(eps, 0)
         return (self.diff(1, self.diff(0, z) / yy) + self.diff(3, self.diff(2, z) / xx)) / EPSILON_0
 
     def material_gradient(self, eps, x, adjoint):

@@ -10,14 +10,13 @@ from .constants import EPSILON_0
 class Terms(NamedTuple):
     """Sparse columns U, rows V and weights of -dA = U diag(w) V.
 
-    Each term contributes to one (Ez) or two (Hz) material variables. The
+    The nodes are also the one (Ez) or two (Hz) material samples of each term. The
     two stencils can have different weights at a Bloch seam or inside a PML.
     """
 
     nodes: torch.Tensor
     u: torch.Tensor
     v: torch.Tensor
-    owners: torch.Tensor
     weights: torch.Tensor
 
     def scatter(self, eps, products):
@@ -25,7 +24,7 @@ class Terms(NamedTuple):
         if not eps.is_complex():
             values = values.real
         grad = torch.zeros_like(eps.flatten())
-        for ids in self.owners.T:
+        for ids in self.nodes.T:
             grad.index_add_(0, ids, values)
         return grad.reshape_as(eps)
 
@@ -35,26 +34,24 @@ def terms(grid, eps, mask):
     if grid.polarization == "ez":
         nodes = cells[mask][:, None]
         ones = torch.ones_like(nodes, dtype=torch.complex128)
-        return Terms(nodes, ones, ones, nodes, ones[:, 0] * (EPSILON_0 * grid.omega**2))
+        return Terms(nodes, ones, ones, ones[:, 0] * (EPSILON_0 * grid.omega**2))
 
     axes = []
     for axis in (0, 1):
-        # Edge i uses eps[i] and eps[i-1], but acts on fields i and i+1.
-        active = mask | mask.roll(1, axis)
+        # Either endpoint can change the coefficient of the forward edge.
+        active = mask | mask.roll(-1, axis)
         i = cells[active]
         nxt = cells.roll(-1, axis)[active]
-        prev = cells.roll(1, axis)[active]
         f, b = (d.reshape(2, -1) for d in grid.derivatives[2 * axis : 2 * axis + 2])
         ix = i // eps.shape[1] if axis == 0 else i % eps.shape[1]
         u = torch.stack((b[0, ix], b[1, (ix + 1) % b.shape[1]]), 1)
         v = f[:, ix].T
-        edge = (eps.flatten()[i] + eps.flatten()[prev]) / 2
+        edge = (eps.flatten()[i] + eps.flatten()[nxt]) / 2
         axes.append(
             Terms(
                 torch.stack((i, nxt), 1),
                 u,
                 v,
-                torch.stack((i, prev), 1),
                 0.5 / EPSILON_0 / edge.square(),
             )
         )

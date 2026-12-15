@@ -62,7 +62,7 @@ def assemble_strips(epsilon, omega, dl, pml, *, polarization="hz", phases=(0.0, 
             for part in (0, 1):
                 if polarization == "hz":
                     mid = center[part, i, 0]
-                    eps = (flat[base + mid * stride] + flat[base + ((mid - 1) % size) * stride]) / 2
+                    eps = (flat[base + mid * stride] + flat[base + ((mid + 1) % size) * stride]) / 2
                     if np.any(eps == 0) or not np.isfinite(eps).all():
                         raise ValueError(
                             "Hz requires finite, nonzero edge-averaged relative permittivity"
