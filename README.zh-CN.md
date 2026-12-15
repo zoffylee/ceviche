@@ -124,7 +124,9 @@ ex, ey, hz = sim.solve_many(sources)
 
 在 `method="resident"` 下，`sim.project(sources, probes, direct=D)` 按输出行、输入列返回 `C A⁻¹ B − D`。省略 `direct` 时 D 为零。激励和观测行均为 `(数量, Nx, Ny)` 的非空张量，D 的形状与返回值相同。B 包含 `1j * omega` 激励系数。观测行直接乘以 Hz 或 Ez，所需的复共轭、模式权重和归一化均由调用方写入 C。选取观测行和激励列即可计算子矩阵。
 
-[APF 方法](https://arxiv.org/abs/2205.07887) 在消元时一并更新观测行，前向跳过全场回代，检查局部右端项残差和结果有限性。检查全场残差可用 `solve_many`。一阶反向梯度和 JVP 通过隐式求解器重算场。改变激励或观测行时仍可使用 `reuse_fixed=True`。
+[APF 方法](https://arxiv.org/abs/2205.07887) 在消元时一并更新观测行，前向跳过全场回代，检查局部右端项残差和结果有限性。检查全场残差可用 `solve_many`。默认一阶反向梯度和 JVP 通过隐式求解器重算场。改变激励或观测行时仍可使用 `reuse_fixed=True`。
+
+启用 `share_factors=True` 后，向 `project` 传入 `gradient="local", design_mask=mask` 可仅回代覆盖材料设计区及差分邻点的子树。布尔掩膜与材料同形，冻结区域外的材料导数，对所有模式及 JVP 生效，不改变正向解。激励或观测可训练时以及计算 JVP 时使用全场隐式路径。反向后查阅 `grid_stats["gradient"]` 确认实际路径。
 
 只需要前向结果的 NumPy 程序可以直接调用 `ceviche.tiled` 中的 `assemble_strips`、`tiled_solve` 和 `streamed_solve`。后两者接收按 x 主序排列、每行保留周期五点模板的规范 CSR 矩阵、形状为 `(Nx * Ny, 激励数)` 的右端项以及 `(Nx, Ny)`。矩阵与右端项均采用 `complex128`。使用这些底层函数时，调用方负责检查残差。
 

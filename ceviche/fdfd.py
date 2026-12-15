@@ -159,13 +159,16 @@ class fdfd(ABC):
         field = GridSolve.apply(self.eps_r, 1j * self.omega * sources, self._grid_operator, False)
         return self._grid_operator.fields(self.eps_r, field)
 
-    def project(self, sources_z, projections, *, direct=None):
+    def project(
+        self, sources_z, projections, *, direct=None, design_mask=None, gradient="implicit"
+    ):
         """Return C A^-1 B - D by augmented partial factorization (resident only).
 
         Sources and linear observation rows have shape (count, Nx, Ny).
         B contains the usual 1j*omega source factor. C acts on the primary
         field without implicit conjugation. D has shape (outputs, inputs).
-        First derivatives recompute the fields using implicit differentiation.
+        A boolean design_mask freezes material outside its support, including
+        for JVPs. gradient="local" uses shared factors to restrict back substitution.
         """
         if self.solver_options.method != "resident" or self._grid_operator is None:
             raise ValueError("project requires method='resident'")
@@ -185,8 +188,18 @@ class fdfd(ABC):
             direct = as_tensor(direct, device=self.device, dtype=self.complex_dtype)
             if direct.shape != (len(probes), len(sources)) or not torch.isfinite(direct).all():
                 raise ValueError("Expected finite direct term with shape (outputs, inputs)")
+        if gradient not in ("implicit", "local"):
+            raise ValueError("Unknown projection gradient")
+        if gradient != "implicit" and not self.solver_options.share_factors:
+            raise ValueError("This gradient requires share_factors=True")
+        eps = self.eps_r
+        if design_mask is not None:
+            design_mask = torch.as_tensor(design_mask, device=self.device)
+            if design_mask.shape != eps.shape or design_mask.dtype != torch.bool:
+                raise ValueError("design_mask must be boolean and match the material shape")
+            eps = torch.where(design_mask, eps, eps.detach())
         response = GridProjection.apply(
-            self.eps_r, 1j * self.omega * sources, probes, self._grid_operator
+            eps, 1j * self.omega * sources, probes, self._grid_operator, design_mask, gradient
         )
         return response if direct is None else response - direct
 

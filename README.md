@@ -191,8 +191,15 @@ D must match the output shape. Select rows and sources to request a submatrix.
 The [APF method](https://arxiv.org/abs/2205.07887) eliminates the grid from the
 augmented system. The forward pass skips field recovery and checks local RHS
 residuals and finite outputs. Use `solve_many` to check full-field residuals.
-First-order gradients and JVPs recompute fields through the implicit solver.
+By default first-order gradients and JVPs recompute fields through the implicit solver.
 `reuse_fixed=True` also works when only sources or probes change.
+
+With `share_factors=True`, pass `gradient="local", design_mask=mask` to
+`project` to recover only subtrees covering the material support and its stencil.
+The optional boolean grid freezes material derivatives outside the mask for all
+modes, including JVPs. It does not clip the field or change the forward solve.
+Trainable sources or probes and JVPs use the full implicit path. Check
+`grid_stats["gradient"]` after backward for the actual path.
 
 For forward-only NumPy workflows, `ceviche.tiled` exposes `assemble_strips`,
 `tiled_solve` and `streamed_solve`. The last two accept a canonical complex128

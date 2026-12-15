@@ -81,7 +81,22 @@ class GridOperator:
             del pullback
         return grad_eps
 
+    def projection_factors(self, eps, rhs, probes):
+        # A newer forward call may have replaced the snapshot before backward.
+        assert self.resident is not None and self.cache is not None
+        cached = self.resident.snapshots.get(False)
+        if cached is None or not torch.equal(cached[0], self.cache.update(eps)):
+            self.solve(eps, rhs, False, probes)
+        else:
+            self.stats.update(
+                rows_updated=0,
+                blocks_factored=0,
+                blocks_reused=sum(f.count for f in self.resident.fronts),
+            )
+        return self.resident.snapshots[False][1]
+
     def solve(self, eps, rhs, adjoint, projections=None):
+        self.stats.clear()
         if not torch.isfinite(rhs).all():
             raise ValueError("Nonfinite grid source")
         if self.options.method == "resident":
@@ -164,16 +179,16 @@ class GridSolve(torch.autograd.Function):
 
 
 class GridProjection(torch.autograd.Function):
-    """APF primal with first derivatives from the implicit full-field solve."""
+    """APF primal with selectable first-order pullbacks."""
 
     @staticmethod
-    def forward(eps, rhs, probes, grid):
+    def forward(eps, rhs, probes, grid, mask, gradient):
         return grid.solve(eps, rhs, False, probes)
 
     @staticmethod
     def setup_context(ctx, inputs, output):
-        eps, rhs, probes, ctx.grid = inputs
-        ctx.save_for_backward(eps, rhs, probes)
+        eps, rhs, probes, ctx.grid, mask, ctx.gradient = inputs
+        ctx.save_for_backward(eps, rhs, probes, mask)
         ctx.save_for_forward(eps, rhs, probes)
 
     @staticmethod
@@ -184,8 +199,20 @@ class GridProjection(torch.autograd.Function):
     @staticmethod
     @torch.autograd.function.once_differentiable
     def backward(ctx, grad_output):
-        eps, rhs, probes = ctx.saved_tensors
+        eps, rhs, probes, mask = ctx.saved_tensors
         need_eps, need_rhs, need_probes = ctx.needs_input_grad[:3]
+        if need_eps and not (need_rhs or need_probes) and ctx.gradient == "local":
+            from ._apf import local_gradient
+
+            if mask is None:
+                mask = torch.ones_like(eps, dtype=torch.bool)
+            grid = ctx.grid
+            factors = grid.projection_factors(eps, rhs, probes)
+            grad = local_gradient(grid, eps, mask, rhs, probes, grad_output, factors)
+            if not torch.isfinite(grad).all():
+                raise RuntimeError("Nonfinite APF material derivative")
+            grid.stats["gradient"] = ctx.gradient
+            return grad, None, None, None, None, None
         # The primal is required for material and probe derivatives. Source
         # derivatives alone require just the adjoint with RHS C^H grad_output.
         field = adjoint = grad_eps = grad_probes = None
@@ -199,7 +226,8 @@ class GridProjection(torch.autograd.Function):
         if need_probes:
             assert field is not None
             grad_probes = grad_output @ field.flatten(1).conj()
-        return grad_eps, adjoint if need_rhs else None, grad_probes, None
+        ctx.grid.stats["gradient"] = "implicit"
+        return grad_eps, adjoint if need_rhs else None, grad_probes, None, None, None
 
     @staticmethod
     def jvp(ctx, *grad_inputs):
