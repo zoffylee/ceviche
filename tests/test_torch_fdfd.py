@@ -145,9 +145,13 @@ class TestTorchFDFD(unittest.TestCase):
         for pml in ([2, 2], [0, 0]):
             sim = fdfd_mf_ez(self.omega, self.dl, self.eps, 0.35 * self.omega, zero, zero, 1, pml)
             outputs = sim.solve(src)
+            yee = sim.fields_on_yee(outputs)
             for k, scale in enumerate((0.65, 1, 1.35)):
-                expected = fdfd_ez(scale * self.omega, self.dl, self.eps, pml).solve(src[k])
+                reference = fdfd_ez(scale * self.omega, self.dl, self.eps, pml)
+                expected = reference.solve(src[k])
                 for band, field in zip(outputs, expected):
+                    torch.testing.assert_close(band[k], field, rtol=1e-10, atol=1e-16)
+                for band, field in zip(yee, reference.fields_on_yee(expected)):
                     torch.testing.assert_close(band[k], field, rtol=1e-10, atol=1e-16)
 
     def test_multifrequency_design_gradients_and_uncoupled_limit(self):

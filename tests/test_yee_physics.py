@@ -48,6 +48,26 @@ class TestYeePhysics(unittest.TestCase):
     def test_dielectric_box_2d(self):
         self.assert_even(loop_field(0, 96), (0, 1))
 
+    def test_all_components_at_yee_positions(self):
+        # Sample three periodic components at their physical edge/face
+        # coordinates. Compare with analytic staggered Fourier derivatives.
+        n = (8, 9, 10)
+        pos = torch.stack(
+            torch.meshgrid(*(torch.arange(m, dtype=torch.float64) for m in n), indexing="ij")
+        )
+        k = 2 * math.pi * torch.tensor([1 / 8, -2 / 9, 3 / 10], dtype=pos.dtype)
+        amplitude = torch.tensor([0.7, -1.4, 0.9], dtype=pos.dtype)
+        phase = (k[:, None, None, None] * pos).sum(0)
+        symbol = 2 * torch.sin(k / 2)
+        curl_amplitude = torch.linalg.cross(symbol, amplitude)
+        edge = k / 2
+        face = edge.sum() - edge
+        for op, origin, dest in ((curl_E, edge, face), (curl_H, face, edge)):
+            field = [amplitude[i] * torch.sin(phase + origin[i]) for i in range(3)]
+            for i in range(3):
+                expected = curl_amplitude[i] * torch.cos(phase + dest[i])
+                torch.testing.assert_close(op(i, *field, 1.0), expected, rtol=0, atol=1e-13)
+
     def test_periodic_curl_gauss_and_leapfrog_energy(self):
         rng = torch.Generator().manual_seed(351)
         eps = 1 + 5 * torch.rand((9, 8, 7), generator=rng, dtype=torch.float64)

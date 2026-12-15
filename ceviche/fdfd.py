@@ -111,6 +111,37 @@ class fdfd(ABC):
     def _vec_to_grid(self, vec):
         return vec.reshape(self.shape)
 
+    def fields_on_yee(self, fields):
+        """Reindex a solve result to the electric-edge Yee convention used by Meep.
+
+        The tuple order, leading batch or frequency axes, primary field and
+        phasor convention stay unchanged. No interpolation, material smoothing
+        or unit conversion is performed. Apply this once to raw solve outputs.
+        """
+        if len(fields) != 3 or any(
+            f.shape != fields[2].shape or tuple(f.shape[-2:]) != self.shape for f in fields
+        ):
+            raise ValueError("Expected three matching fields with trailing axes (Nx, Ny)")
+        hz = self._polarization == "hz"
+
+        def reindex(field, axis, angle):
+            # Hz: raw edge j is the Meep edge j+1. Ez: raw edge j is j-1.
+            # Across the seam use F(j+N) = exp(i*angle) F(j).
+            phase = torch.as_tensor(angle, dtype=torch.float64, device=field.device)
+            factor = torch.exp((-1j if hz else 1j) * phase).to(field.dtype)
+            length = field.shape[axis]
+            if hz:
+                seam = field.narrow(axis, length - 1, 1) * factor
+                return torch.cat((seam, field.narrow(axis, 0, length - 1)), dim=axis)
+            seam = field.narrow(axis, 0, 1) * factor
+            return torch.cat((field.narrow(axis, 1, length - 1), seam), dim=axis)
+
+        return (
+            reindex(fields[0], -1, self.bloch_y),
+            reindex(fields[1], -2, self.bloch_x),
+            fields[2],
+        )
+
     def _grid_average_2d(self, eps):
         eps = eps.reshape(self.shape)
         return forward_edge_mean(eps, 1).flatten(), forward_edge_mean(eps, 0).flatten()

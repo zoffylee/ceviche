@@ -70,6 +70,34 @@ class TestPlaneWave(unittest.TestCase):
             with self.subTest(shape=shape, phases=phases, eps=eps):
                 self.check_plane_wave(shape, phases, eps)
 
+    def test_yee_alignment_batched_bloch_and_gradients(self):
+        eps = torch.full((8, 7), 2.25, dtype=torch.float64)
+        rng = torch.Generator().manual_seed(42)
+        source = torch.randn((2, 8, 7), dtype=torch.complex128, generator=rng)
+        for cls in (fdfd_ez, fdfd_hz):
+            sim = cls(
+                2 * math.pi * 2e14,
+                80e-9,
+                eps,
+                (1, 2),
+                (0.23, -0.35),
+                solver_options=SolverOptions(method="resident"),
+            )
+            raw = sim.solve_many(source)
+            aligned = sim.fields_on_yee(raw)
+            self.assertIs(aligned[2], raw[2])
+            for i, component in enumerate(aligned):
+                torch.testing.assert_close(component.norm(), raw[i].norm())
+                for b in (0, 1):
+                    single = sim.fields_on_yee(tuple(f[b] for f in raw))
+                    torch.testing.assert_close(component[b], single[i])
+            inputs = tuple(f.detach().requires_grad_() for f in raw)
+            loss = sum(x.abs().square().sum() for x in sim.fields_on_yee(inputs))
+            for grad, f in zip(torch.autograd.grad(loss, inputs), raw):
+                torch.testing.assert_close(grad, 2 * f)
+            with self.assertRaises(ValueError):
+                sim.fields_on_yee(raw[:2])
+
     def check_plane_wave(self, shape, phases, eps):
         nx, ny = shape
         dl, omega = 80e-9, 2 * math.pi * 200e12
@@ -92,6 +120,18 @@ class TestPlaneWave(unittest.TestCase):
                 fy = -(cmath.exp(1j * px) - 1) * wave / scale
             fields = sim.solve(wave * eigenvalue / (1j * omega))
             for actual, expected in zip(fields, (fx, fy, wave)):
+                torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-12)
+            # Evaluate the discrete curls at the physical Meep sample
+            # coordinates, independently of the raw storage convention.
+            if cls is fdfd_ez:
+                dx = 2j * math.sin(px / 2) * cmath.exp(0.5j * px)
+                dy = 2j * math.sin(py / 2) * cmath.exp(0.5j * py)
+                expected_yee = (-dy * wave / scale, dx * wave / scale, wave)
+            else:
+                dx = 2j * math.sin(px / 2) * cmath.exp(-0.5j * px)
+                dy = 2j * math.sin(py / 2) * cmath.exp(-0.5j * py)
+                expected_yee = (dy * wave / scale, -dx * wave / scale, wave)
+            for actual, expected in zip(sim.fields_on_yee(fields), expected_yee):
                 torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-12)
 
 

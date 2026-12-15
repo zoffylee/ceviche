@@ -114,6 +114,29 @@ uses a forward difference at i+1 and Ez a backward difference at i.
 The low-level derivative helpers default to `polarization="hz"`. Pass
 `polarization="ez"` to reproduce the Ez stencil with PML.
 
+### Comparing raw fields on a Yee lattice
+
+For an FDFD simulation, call `sim.fields_on_yee(sim.solve(source))` to use
+the [Meep Yee lattice](https://meep.readthedocs.io/en/latest/Yee_Lattice/)
+spatial indices. This also accepts raw `solve_many` or multifrequency output.
+For Hz, choose the origin so Hz[i,j] is at (i+1/2,j+1/2). For Ez, place
+Ez[i,j] at (i,j). In the table, indices on the right refer to raw arrays.
+
+| Aligned component at [i,j] | Physical position in grid units | Raw component |
+|---|---|---|
+| Ex | (i+1/2,j) | Ex[i,j-1] |
+| Ey | (i,j+1/2) | Ey[i-1,j] |
+| Hx | (i,j+1/2) | Hx[i,j+1] |
+| Hy | (i+1/2,j) | Hy[i+1,j] |
+
+Wraps include the Bloch phase. FDTD already uses these spatial indices.
+Alignment preserves the primary field and does not change the simulation,
+the phasor sign or units. These are staggered samples. Interpolate onto
+common physical coordinates before combining components or comparing
+to cell-centered monitor outputs. For Hz, the material input is sampled
+at Hz locations. FDTD takes nodal material. The two averaging procedures
+can assign different permittivities at an interface.
+
 PML widths and Bloch phases remain constructor arguments. Grid shape is fixed
 for a simulation; assigning `eps_r` preserves the design's computation graph.
 

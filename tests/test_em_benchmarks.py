@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from scipy.optimize import brentq
 
-from ceviche import fdfd_ez, fdtd
+from ceviche import fdfd_ez, fdfd_hz, fdtd
 from ceviche.constants import C_0, EPSILON_0, ETA_0, MU_0
 from ceviche.modes import get_modes
 from ceviche.solvers import SolverOptions
@@ -53,6 +53,39 @@ def periodic_field_error(device, dtype, method):
 
 
 class TestCPUPhysics(unittest.TestCase):
+    def test_hz_slab_yee_registration(self):
+        # FDFD samples eps at Hz centers. The 1D FDTD Ey update uses
+        # nodal eps directly, so supply exactly the same edge coefficients.
+        dl = WAVELENGTH / 32
+        centers = torch.ones((224, 1), dtype=torch.float64)
+        centers[110:138] = 1.5**2
+        nodes = 0.5 * (centers + centers.roll(1, 0))
+        sim = fdtd(nodes, dl, (36, 0, 0))
+        theta = 2 * math.asin(OMEGA * sim.dt / 2)
+        sheet = torch.zeros_like(sim.eps_r)
+        sheet[62] = 1
+        spectrum = torch.zeros((2, len(centers)), dtype=torch.complex128)
+        amplitude = 0j
+        for n in range(2150):
+            t = n - 240
+            pulse = math.exp(-0.5 * (t / 44) ** 2) * math.sin(theta * t)
+            state = sim.forward(Jy=pulse * sheet)
+            phase = cmath.exp(-1j * theta * (n + 0.5))
+            amplitude += pulse * phase
+            spectrum[0] += state["Ey"][:, 0, 0] * phase * cmath.exp(-0.5j * theta)
+            spectrum[1] += state["Hz"][:, 0, 0] * phase / ETA_0
+        # Eliminate Ey from the forced first-order pair. Restore the local
+        # current term as well as the curl term at the injection sheet.
+        drive = sheet[:, :, 0] * amplitude / (sim.dt * nodes)
+        source = (drive.roll(-1, 0) - drive) / (1j * OMEGA * dl)
+        solver = fdfd_hz(OMEGA, dl, centers, [36, 0])
+        _, ey, hz = solver.fields_on_yee(solver.solve(source))
+        ey = ey + drive / (1j * OMEGA)
+        for observed, expected in zip(spectrum, (ey[:, 0], hz[:, 0])):
+            ref = expected[45:175]
+            self.assertGreater(ref.norm().item(), 0.01)
+            self.assertLess(float((observed[45:175] - ref).norm() / ref.norm()), 2e-6)
+
     def test_fdtd_pulse_matches_frequency_domain_dielectric_slab(self):
         # Independent updates, one physical source. No fitted phase or amplitude.
         dl = WAVELENGTH / 32
