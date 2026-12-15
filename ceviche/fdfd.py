@@ -26,7 +26,11 @@ class fdfd(ABC):
         dtype=None,
         solver_options=None,
     ):
-        material = as_tensor(eps_r, device=device, dtype=dtype)
+        # A precision override must preserve the loss/gain part of epsilon,
+        # just as replacing eps_r on an existing simulation does.
+        material = as_tensor(eps_r, device=device)
+        if dtype is not None:
+            material = material.to(complex_dtype(dtype) if material.is_complex() else dtype)
         if material.ndim != 2 or min(material.shape) < 1:
             raise ValueError("FDFD requires a non-empty 2D permittivity grid")
         if not math.isfinite(omega) or omega <= 0 or not math.isfinite(dL) or dL <= 0:

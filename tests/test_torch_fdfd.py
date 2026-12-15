@@ -213,6 +213,21 @@ class TestTorchFDFD(unittest.TestCase):
                 solver_options=SolverOptions(method="gmres", maxiter=1),
             ).solve(self.src)
 
+    def test_precision_override_preserves_material_loss(self):
+        material = self.eps - 0.2j
+        for cls in (fdfd_ez, fdfd_hz):
+            for precision, expected in (
+                (torch.float32, torch.complex64),
+                (torch.float64, torch.complex128),
+            ):
+                sim = cls(self.omega, self.dl, material, [2, 2], dtype=precision)
+                self.assertEqual(sim.eps_r.dtype, expected)
+                torch.testing.assert_close(sim.eps_r, material.to(expected))
+                initial = sim.solve(self.src)
+                sim.eps_r = material
+                for before, after in zip(initial, sim.solve(self.src)):
+                    torch.testing.assert_close(before, after)
+
     def test_direct_and_bicgstab_fields_and_gradients(self):
         for cls in (fdfd_ez, fdfd_hz, fdfd_mf_ez):
             cases = [("cpu", "scipy"), ("cpu", "pardiso"), ("cpu", "bicgstab")]

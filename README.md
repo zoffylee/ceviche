@@ -95,6 +95,8 @@ Recompute port modes and reference fields saved with the previous backward
 averages before comparing inhomogeneous structures.
 A zero or nonfinite edge mean raises `ValueError` during assembly.
 Finite nonzero means, including complex values, are used directly.
+In FDFD a real precision override such as `dtype=torch.float32` keeps
+complex permittivity complex at the requested precision, including loss.
 
 On a one-cell axis with Bloch phase `φ`, the forward difference is
 `(exp(iφ) - 1) / dL` and the backward difference is `(1 - exp(-iφ)) / dL`.
