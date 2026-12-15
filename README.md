@@ -249,6 +249,14 @@ assigning `eps_r` starts a new trajectory. Do not mutate source tensors before
 backward. Multiple backward calls through the same trajectory follow normal
 PyTorch graph-lifetime rules.
 
+FDTD takes nodal permittivity samples. For component i, E and D use
+the arithmetic mean on the edge from node j to j+1 along axis i.
+H is offset by half a cell along the other two axes. Account for these
+offsets when comparing fields or reflecting a source. Earlier versions
+averaged the preceding edge, which can change results at interfaces.
+Uniform media and the 2D Ez sector with a singleton z axis are unaffected
+by the material change.
+
 For first-order reverse differentiation of long runs, enable reversible replay.
 Set `requires_grad=True` on the permittivity and/or source history before use.
 

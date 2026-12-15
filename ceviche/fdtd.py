@@ -6,6 +6,7 @@ import torch
 from torch.utils.checkpoint import checkpoint
 
 from .constants import C_0, EPSILON_0
+from .derivatives import forward_edge_mean
 from .tensor import as_tensor, real_dtype
 
 AXES = "xyz"
@@ -160,8 +161,10 @@ class fdtd:
                     sign * C_0 * self.dt * own / EPSILON_0 / denom,
                     -self.dt * sj * sk / EPSILON_0**2 / denom,
                 )
+        # curl(E) uses forward differences. E_i and D_i live half a cell
+        # ahead of the material node along i, including the periodic seam.
         self.eps_xx, self.eps_yy, self.eps_zz = [
-            (self.eps_r + torch.roll(self.eps_r, 1, axis)) / 2 for axis in range(3)
+            forward_edge_mean(self.eps_r, axis) for axis in range(3)
         ]
         coefficients["eps"] = (self.eps_xx, self.eps_yy, self.eps_zz)
         return coefficients

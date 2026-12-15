@@ -4,6 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
+from .derivatives import forward_edge_mean
 from .tensor import as_tensor, to_numpy
 
 
@@ -90,11 +91,13 @@ def jac_num(fn, arg, step_size=1e-7):
 
 
 def grid_center_to_xyz(Q_mid, averaging=True):
+    """Interpolate nodal values to the three forward electric edges."""
     q = as_tensor(Q_mid)
-    return tuple((q + torch.roll(q, 1, axis)) / 2 if averaging else q.clone() for axis in range(3))
+    return tuple(forward_edge_mean(q, axis) if averaging else q.clone() for axis in range(3))
 
 
 def grid_xyz_to_center(Q_xx, Q_yy, Q_zz):
+    """Return each component to nodes with the transpose interpolation."""
     return tuple(
         (q + torch.roll(q, 1, axis)) / 2
         for axis, q in enumerate(map(as_tensor, (Q_xx, Q_yy, Q_zz)))
