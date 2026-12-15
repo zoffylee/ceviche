@@ -1,5 +1,6 @@
 """Physical benchmarks at 1.55 microns. All lengths are in metres."""
 
+import cmath
 import math
 import os
 import unittest
@@ -10,7 +11,7 @@ import torch
 from scipy.optimize import brentq
 
 from ceviche import fdfd_ez, fdtd
-from ceviche.constants import C_0, EPSILON_0, MU_0
+from ceviche.constants import C_0, EPSILON_0, ETA_0, MU_0
 from ceviche.modes import get_modes
 from ceviche.solvers import SolverOptions
 
@@ -52,6 +53,36 @@ def periodic_field_error(device, dtype, method):
 
 
 class TestCPUPhysics(unittest.TestCase):
+    def test_fdtd_pulse_matches_frequency_domain_dielectric_slab(self):
+        # Independent updates, one physical source. No fitted phase or amplitude.
+        dl = WAVELENGTH / 32
+        eps = torch.ones((224, 1), dtype=torch.float64)
+        eps[110:138] = 1.5**2
+        sim = fdtd(eps, dl, (36, 0, 0))
+        # The leapfrog time derivative has symbol 2i*sin(theta/2)/dt.
+        theta = 2 * math.asin(OMEGA * sim.dt / 2)
+        sheet = torch.zeros_like(sim.eps_r)
+        sheet[62] = 1
+        spectrum = torch.zeros((2, len(eps)), dtype=torch.complex128)
+        amplitude = 0j
+        for n in range(2150):
+            t = n - 240
+            pulse = math.exp(-0.5 * (t / 44) ** 2) * math.sin(theta * t)
+            state = sim.forward(Jz=pulse * sheet)
+            phase = cmath.exp(-1j * theta * (n + 0.5))
+            amplitude += pulse * phase
+            spectrum[0] += state["Ez"][:, 0, 0] * phase * cmath.exp(-0.5j * theta)
+            spectrum[1] += state["Hy"][:, 0, 0] * phase / ETA_0
+        source = sheet[:, :, 0] * amplitude * EPSILON_0 / sim.dt
+        _, hy, ez = fdfd_ez(OMEGA, dl, eps, [36, 0]).solve(source)
+        # FDTD Hy[i] is at i+1/2, FDFD Hy[i] at i-1/2.
+        interior = slice(45, 175)
+        for observed, expected in zip(spectrum, (ez[:, 0], hy[:, 0].roll(-1))):
+            reference = expected[interior]
+            self.assertGreater(reference.norm().item(), 0.01)
+            error = (observed[interior] - reference).norm() / reference.norm()
+            self.assertLess(error.item(), 1e-6)
+
     def test_fdtd_plane_wave_time_of_flight(self):
         index = 1.5
         dl = WAVELENGTH / 40

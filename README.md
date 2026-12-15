@@ -276,6 +276,11 @@ The solver stores E, vacuum-impedance-scaled H, and D divided by vacuum
 permittivity. Each J argument directly adds a displacement increment
 to that normalized D. For an SI impressed electric current density in
 the interior, pass `-dt * J_SI / EPSILON_0` at the half time step.
+With the `exp(+i omega t)` convention and the existing `+i omega` right-hand
+side, the matching `fdfd_ez` source is `-J_SI`. When comparing the discrete
+solvers directly, use `omega = 2*sin(theta/2)/dt` for a time phase advance
+theta. FDTD returns E at step n+1 and H at n+1/2. For 1D Ez propagation
+along x, FDTD Hy[i] corresponds to FDFD Hy[i+1].
 
 For first-order reverse differentiation of long runs, enable reversible replay.
 Set `requires_grad=True` on the permittivity and/or source history before use.
