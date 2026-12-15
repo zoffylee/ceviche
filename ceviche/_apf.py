@@ -120,3 +120,64 @@ def local_gradient(grid, eps, mask, rhs, probes, grad_output, factors):
     vx = (t.v[..., None] * x).sum(1)
     uy = (t.u.conj()[..., None] * y).sum(1)
     return t.scatter(eps, (vx.conj() * uy).sum(1))
+
+
+def _locations(fronts, cells):
+    # Each physical node is eliminated exactly once. Inject the sparse U,V
+    # entries only there, never allocating grid-by-total-rank arrays.
+    where = cells.new_empty((cells.numel(), 3), dtype=torch.long)
+    for level, front in enumerate(fronts):
+        batch, row = front.valid
+        ids = front.inside[batch, row]
+        where[ids, 0] = level
+        where[ids, 1] = batch
+        where[ids, 2] = row
+    return where
+
+
+def _augmented_blocks(fronts, factors, sources, probes, locations, u, v):
+    """Compute [C;V] A^-1 [B,U] using the shared factorization."""
+    m, n, r = len(probes), sources.shape[1], len(u)
+    block = probes.new_zeros((m + r, n + r))
+    child = observation = None
+    for level, (front, fac) in enumerate(zip(fronts, factors, strict=True)):
+        k = front.k
+        f = front.rhs(sources, r)
+        front.merge(None, f, child)
+        c = front.observations(probes, observation, r)
+        col, entry = (locations[..., 0] == level).nonzero(as_tuple=True)
+        batch, row = locations[col, entry, 1:].unbind(1)
+        f[batch, row, n + col] += u[col, entry]
+        c[batch, m + col, row] += v[col, entry]
+        solution = torch.linalg.lu_solve(fac.lu, fac.pivots, f[:, :k])
+        if k != front.size:
+            child = (None, f[:, k:] - fac.coupling @ solution)
+            observation = c[:, :, k:] - c[:, :, :k] @ fac.transfer
+        # Contract the front and node axes together, without a separate
+        # output matrix for each tile.
+        left = c[:, :, :k].mT.reshape(-1, m + r).T
+        right = solution.reshape(-1, n + r)
+        block.addmm_(left, right)
+    return block[:m, n:], block[m:, :n]
+
+
+def augmented_gradient(grid, eps, mask, rhs, probes, grad_output, factors, group_size):
+    """Accumulate the VJP from grouped rank-one material derivatives."""
+    t = terms(grid, eps, mask)
+    fronts = grid.resident.fronts
+    locations = _locations(fronts, eps)[t.nodes]
+    sources, rows = _padded(rhs.flatten(1).T), _padded(probes.T).T
+    products = probes.new_empty(len(t.nodes))
+    groups = self_entries = 0
+    for start in range(0, len(t.nodes), group_size):
+        part = slice(start, start + group_size)
+        left, right = _augmented_blocks(
+            fronts, factors, sources, rows, locations[part], t.u[part], t.v[part]
+        )
+        products[part] = ((left.mH @ grad_output) * right.conj()).sum(1)
+        groups += 1
+        self_entries += len(right) ** 2
+    grid.stats.update(
+        augmentation_rank=len(t.nodes), groups=groups, self_entries=self_entries, recovered_fields=0
+    )
+    return t.scatter(eps, products)

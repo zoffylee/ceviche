@@ -201,6 +201,13 @@ modes, including JVPs. It does not clip the field or change the forward solve.
 Trainable sources or probes and JVPs use the full implicit path. Check
 `grid_stats["gradient"]` after backward for the actual path.
 
+`gradient="augmented", group_size=32` uses the [grouped APF derivative](https://doi.org/10.1021/acsphotonics.3c00911)
+with separate left/right weights for non-symmetric stencils. Each group
+computes `[C; V] A^-1 [B, U]` for at most `group_size` rank-one terms and
+contracts the two cross blocks with the output cotangent. This mode requires
+`share_factors=True`. Restrict the active material with `design_mask` for
+sparse designs. Large masks may require many passes.
+
 For forward-only NumPy workflows, `ceviche.tiled` exposes `assemble_strips`,
 `tiled_solve` and `streamed_solve`. The last two accept a canonical complex128
 CSR matrix with the five periodic stencil entries per row in x-major order,

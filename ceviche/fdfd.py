@@ -160,7 +160,14 @@ class fdfd(ABC):
         return self._grid_operator.fields(self.eps_r, field)
 
     def project(
-        self, sources_z, projections, *, direct=None, design_mask=None, gradient="implicit"
+        self,
+        sources_z,
+        projections,
+        *,
+        direct=None,
+        design_mask=None,
+        gradient="implicit",
+        group_size=32,
     ):
         """Return C A^-1 B - D by augmented partial factorization (resident only).
 
@@ -188,7 +195,9 @@ class fdfd(ABC):
             direct = as_tensor(direct, device=self.device, dtype=self.complex_dtype)
             if direct.shape != (len(probes), len(sources)) or not torch.isfinite(direct).all():
                 raise ValueError("Expected finite direct term with shape (outputs, inputs)")
-        if gradient not in ("implicit", "local"):
+        if type(group_size) is not int or group_size < 1:
+            raise ValueError("group_size must be a positive integer")
+        if gradient not in ("implicit", "local", "augmented"):
             raise ValueError("Unknown projection gradient")
         if gradient != "implicit" and not self.solver_options.share_factors:
             raise ValueError("This gradient requires share_factors=True")
@@ -199,7 +208,13 @@ class fdfd(ABC):
                 raise ValueError("design_mask must be boolean and match the material shape")
             eps = torch.where(design_mask, eps, eps.detach())
         response = GridProjection.apply(
-            eps, 1j * self.omega * sources, probes, self._grid_operator, design_mask, gradient
+            eps,
+            1j * self.omega * sources,
+            probes,
+            self._grid_operator,
+            design_mask,
+            gradient,
+            group_size,
         )
         return response if direct is None else response - direct
 

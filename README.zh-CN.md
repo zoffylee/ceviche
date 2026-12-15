@@ -128,6 +128,8 @@ ex, ey, hz = sim.solve_many(sources)
 
 启用 `share_factors=True` 后，向 `project` 传入 `gradient="local", design_mask=mask` 可仅回代覆盖材料设计区及差分邻点的子树。布尔掩膜与材料同形，冻结区域外的材料导数，对所有模式及 JVP 生效，不改变正向解。激励或观测可训练时以及计算 JVP 时使用全场隐式路径。反向后查阅 `grid_stats["gradient"]` 确认实际路径。
 
+`gradient="augmented", group_size=32` 在共享分解上实现[分组增广求导](https://doi.org/10.1021/acsphotonics.3c00911)。以独立的左右权重支持非对称差分，每组最多包含 `group_size` 个秩一项。对 `[C; V] A⁻¹ [B, U]` 的两个交叉块直接收缩上游梯度。大面积设计区可能需要大量分组，可用 `design_mask` 指定稀疏支撑。
+
 只需要前向结果的 NumPy 程序可以直接调用 `ceviche.tiled` 中的 `assemble_strips`、`tiled_solve` 和 `streamed_solve`。后两者接收按 x 主序排列、每行保留周期五点模板的规范 CSR 矩阵、形状为 `(Nx * Ny, 激励数)` 的右端项以及 `(Nx, Ny)`。矩阵与右端项均采用 `complex128`。使用这些底层函数时，调用方负责检查残差。
 
 通过 `jacobian(fun, mode="reverse" | "forward" | "numerical")` 求得的矩阵以展平后的输出分量为行、输入分量为列。复数坐标的实部和虚部交错排列，每个复数元素占用两个实数坐标。对于标量损失，优先使用 `torch.autograd.grad` 或 `loss.backward()` 直接求梯度，无需构造完整的 Jacobian。

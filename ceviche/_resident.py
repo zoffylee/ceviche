@@ -42,9 +42,9 @@ class Front:
         block[b, r, r] = 1
         return block
 
-    def rhs(self, sources):
-        f = sources.new_zeros((self.count, self.size, sources.shape[-1]))
-        f[:, : self.k] = sources[self.inside]
+    def rhs(self, sources, extra=0):
+        f = sources.new_zeros((self.count, self.size, sources.shape[-1] + extra))
+        f[:, : self.k, : sources.shape[-1]] = sources[self.inside]
         return f
 
     def merge(self, a, f, child):
@@ -74,10 +74,9 @@ class Front:
                 dirty |= children[take]
         return dirty
 
-    def project(self, probes, child, transfer, solution):
-        """Eliminate the interior columns of the augmented observation rows."""
-        rows = probes.new_zeros((self.count, len(probes), self.size))
-        rows[:, :, : self.k] = probes[:, self.inside].permute(1, 0, 2)
+    def observations(self, probes, child, extra=0):
+        rows = probes.new_zeros((self.count, len(probes) + extra, self.size))
+        rows[:, : len(probes), : self.k] = probes[:, self.inside].permute(1, 0, 2)
         if child is not None:
             if self.k == self.size:
                 n = self.size - 1
@@ -85,6 +84,11 @@ class Front:
             else:
                 for take, dest in self.links:
                     rows[:, :, dest] += child[take]
+        return rows
+
+    def project(self, probes, child, transfer, solution):
+        """Eliminate the interior columns of the augmented observation rows."""
+        rows = self.observations(probes, child)
         interior = rows[:, :, : self.k]
         # Cb <- Cb - Ci Aii^-1 Aib. Accumulate the negative Schur complement
         # of the output/source corner directly, summed over disjoint interiors.

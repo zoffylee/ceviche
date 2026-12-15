@@ -77,6 +77,18 @@ class TestPullback(unittest.TestCase):
     def test_local_transforms(self):
         self.check_functional("local")
 
+    def test_grouped_augmentation(self):
+        for width in (4, 64):
+            stats = self.check_method("augmented", group_size=width)
+            rank = stats["augmentation_rank"]
+            self.assertEqual(stats["groups"], (rank + width - 1) // width)
+            self.assertEqual(
+                stats["self_entries"], (rank // width) * width**2 + (rank % width) ** 2
+            )
+        self.check_functional("augmented", group_size=5)
+        with self.assertRaisesRegex(ValueError, "group_size"):
+            simulation(fdfd_hz, self.e).project(self.j, self.c, gradient="augmented", group_size=0)
+
     def test_interleaved_and_empty(self):
         e = self.e.requires_grad_()
         sim = simulation(fdfd_hz, e, reuse_fixed=True)
