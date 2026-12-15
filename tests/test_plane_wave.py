@@ -7,9 +7,42 @@ import torch
 from ceviche import fdfd_ez, fdfd_hz
 from ceviche.constants import EPSILON_0, MU_0
 from ceviche.derivatives import compute_derivative_matrices
+from ceviche.solvers import SolverOptions
+from ceviche.sources import b_TFSF, compute_f
 
 
 class TestPlaneWave(unittest.TestCase):
+    def test_no_scattered_wave_in_uniform_background(self):
+        # An exact incident solution leaves only roundoff outside the contour.
+        for index, angle in ((1.0, 0.45), (1.5, -0.73)):
+            eps = torch.full((67, 61), index**2, dtype=torch.float64)
+            mask = torch.zeros_like(eps)
+            mask[18:-18, 18:-18] = 1
+            for cls in (fdfd_ez, fdfd_hz):
+                for method in ("scipy", "resident"):
+                    sim = cls(
+                        2 * math.pi * 200e12,
+                        80e-9,
+                        eps,
+                        [12, 12],
+                        solver_options=SolverOptions(method=method),
+                    )
+                    wave = sim.solve(b_TFSF(sim, mask, angle, background_index=index))[2]
+                    self.assertLess(wave[mask == 0].abs().max().item(), 1e-10)
+                    self.assertLess((wave[mask == 1].abs() - 1).abs().max().item(), 1e-10)
+
+    def test_incident_dispersion_angle_derivative_and_cutoff(self):
+        angle = torch.tensor(0.32, dtype=torch.float64, requires_grad=True)
+
+        def objective(a):
+            return compute_f(a, 1.55e-6, 90e-9, (9, 8)).real.sum()
+
+        self.assertTrue(torch.autograd.gradcheck(objective, (angle,)))
+        with self.assertRaisesRegex(ValueError, "propagating"):
+            compute_f(0.0, 1.55e-6, 0.6e-6, (9, 8))
+        continuous = compute_f(0.0, 1.55e-6, 90e-9, (9, 8), discrete=False)
+        self.assertAlmostEqual(continuous[1].angle().item(), -2 * math.pi * 90 / 1550)
+
     def test_single_cell_bloch_stencils(self):
         dl = 80e-9
         for phases in ((0.0, 0.0), (0.3, -0.7)):

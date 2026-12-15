@@ -115,6 +115,13 @@ The low-level derivative helpers default to `polarization="hz"`. Pass
 PML widths and Bloch phases remain constructor arguments. Grid shape is fixed
 for a simulation; assigning `eps_r` preserves the design's computation graph.
 
+`ceviche.sources.b_TFSF(sim, mask, theta, background_index=1.0)` uses the
+discrete dispersion relation of the two-dimensional stencil. Keep the
+injection contour in the homogeneous lossless background and clear of
+PML. Specify its refractive index explicitly outside vacuum. The incident
+phase normal is `(sin(theta), -cos(theta))` in the positive exponential.
+Use `discrete=False` to reproduce the older continuous phase increment.
+
 `SolverOptions(method="gmres", rtol=1e-10, maxiter=2000, restart=80)` controls
 iterative solves. The default selects PARDISO on CPU for `float64`/`complex128`,
 SciPy on CPU for `float32`/`complex64`, and GMRES on CUDA; most simulations do
