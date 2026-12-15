@@ -38,6 +38,7 @@ class GridOperator:
                 (self.phases[axis], 0.0),
                 device=simulation.device,
                 dtype=simulation.complex_dtype,
+                polarization=polarization,
             )
             for weights, _ in entries[:2]:
                 self.derivatives.append(

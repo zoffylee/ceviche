@@ -39,7 +39,14 @@ def get_modes(eps_cross, omega, dL, npml, m=1, filtering=True, *, return_neff=Fa
         raise ValueError("m must be between 1 and the cross-section size")
     values = to_numpy(eps).flatten()
     operators = derivative_entries(
-        omega, (n, 1), (npml, 0), dL, (0.0, 0.0), device="cpu", dtype=torch.complex128
+        omega,
+        (n, 1),
+        (npml, 0),
+        dL,
+        (0.0, 0.0),
+        device="cpu",
+        dtype=torch.complex128,
+        polarization="ez",
     )
     dxf, dxb = [
         sp.coo_matrix((to_numpy(v), to_numpy(i)), shape=(n, n)).tocsc() for v, i in operators[:2]
@@ -112,7 +119,14 @@ def Ez_to_H(Ez, omega, dL, npml):
 
     field = as_tensor(Ez).to(torch.complex128)
     operators = derivative_entries(
-        omega, (field.numel(), 1), (npml, 0), dL, (0.0, 0.0), device=field.device, dtype=field.dtype
+        omega,
+        (field.numel(), 1),
+        (npml, 0),
+        dL,
+        (0.0, 0.0),
+        device=field.device,
+        dtype=field.dtype,
+        polarization="ez",
     )
     hx = -matvec(*operators[3], field.flatten()) / (1j * omega * MU_0)
     hy = matvec(*operators[1], field.flatten()) / (1j * omega * MU_0)

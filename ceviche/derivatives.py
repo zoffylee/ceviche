@@ -22,22 +22,22 @@ def pml_depth(size, thickness, offset, *, device, dtype):
     return (thickness - torch.minimum(x, size - x)).clamp_min(0) / thickness
 
 
-def stretch(omega, dl, size, thickness, forward, *, device, dtype):
+def stretch(omega, dl, size, thickness, forward, *, device, dtype, polarization="hz"):
+    """Evaluate the stretch at the derivative's output location."""
+    if polarization not in ("hz", "ez"):
+        raise ValueError("Expected hz or ez polarization")
     if thickness == 0:
         return torch.ones(size, device=device, dtype=dtype)
-    coord = torch.arange(size, device=device, dtype=torch.float64)
-    left = dl * (thickness - coord + (0.5 if forward else 1.0))
-    right = dl * (coord - (size - thickness) - (0.5 if forward else 1.0))
-    distance = torch.where(
-        coord <= thickness, left, torch.where(coord > size - thickness, right, 0.0)
-    )
+    # Hz: D_b (node) D_f (right edge). Ez: D_f (node) D_b (left edge).
+    offset = (0.5 if forward else 0) if polarization == "hz" else (0 if forward else -0.5)
+    depth = pml_depth(size, thickness, offset, device=device, dtype=torch.float64)
     width = thickness * dl
-    sigma = 60 / (ETA_0 * width) * (distance / width) ** 3
+    sigma = 60 / (ETA_0 * width) * depth**3
     return (1 - 1j * sigma / (omega * EPSILON_0)).to(dtype)
 
 
 def derivative_entries(
-    omega, shape, npml, dl, phases, *, device, dtype
+    omega, shape, npml, dl, phases, *, device, dtype, polarization="hz"
 ) -> tuple[tuple[torch.Tensor, torch.Tensor], ...]:
     nx, ny = shape
     row = torch.arange(nx * ny, device=device)
@@ -45,7 +45,16 @@ def derivative_entries(
     result = []
     for axis, size in [(0, nx), (1, ny)]:
         for forward in [True, False]:
-            factor = stretch(omega, dl, size, npml[axis], forward, device=device, dtype=dtype)
+            factor = stretch(
+                omega,
+                dl,
+                size,
+                npml[axis],
+                forward,
+                device=device,
+                dtype=dtype,
+                polarization=polarization,
+            )
             scaling = (
                 (1 / factor[:, None]).expand(shape)
                 if axis == 0
@@ -90,14 +99,30 @@ def product_pattern(left, right, n):
 
 
 def compute_derivative_matrices(
-    omega, shape, npml, dL, bloch_x=0.0, bloch_y=0.0, *, device=None, dtype=torch.complex128
+    omega,
+    shape,
+    npml,
+    dL,
+    bloch_x=0.0,
+    bloch_y=0.0,
+    *,
+    device=None,
+    dtype=torch.complex128,
+    polarization="hz",
 ):
     """Return four Torch sparse COO derivative matrices in Yee order."""
     n = shape[0] * shape[1]
     return tuple(
         torch.sparse_coo_tensor(i, v, (n, n)).coalesce()
         for v, i in derivative_entries(
-            omega, shape, npml, dL, (bloch_x, bloch_y), device=device, dtype=dtype
+            omega,
+            shape,
+            npml,
+            dL,
+            (bloch_x, bloch_y),
+            device=device,
+            dtype=dtype,
+            polarization=polarization,
         )
     )
 

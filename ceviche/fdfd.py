@@ -66,6 +66,7 @@ class fdfd(ABC):
             (self.bloch_x, self.bloch_y),
             device=self.device,
             dtype=self.complex_dtype,
+            polarization=self._polarization or "ez",
         )
         self.Dxf, self.Dxb, self.Dyf, self.Dyb = [
             torch.sparse_coo_tensor(i, v, (self.N, self.N)).coalesce() for v, i in self._derivatives

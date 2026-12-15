@@ -102,6 +102,12 @@ Both vanish for a periodic axis (`φ = 0`).
 
 `fdfd_mf_ez` uses source and field shapes
 `(2*Nsb+1, Nx, Ny)` and modulation arrays `(harmonics, Nx, Ny)`.
+FDFD evaluates each PML stretch at the derivative output position. The
+primary field is centered at i+1/2 between the outer faces 0 and N. Hz
+uses a forward difference at i+1 and Ez a backward difference at i.
+The low-level derivative helpers default to `polarization="hz"`. Pass
+`polarization="ez"` to reproduce the Ez stencil with PML.
+
 PML widths and Bloch phases remain constructor arguments. Grid shape is fixed
 for a simulation; assigning `eps_r` preserves the design's computation graph.
 

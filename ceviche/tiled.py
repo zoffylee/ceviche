@@ -37,7 +37,14 @@ def assemble_strips(epsilon, omega, dl, pml, *, polarization="hz", phases=(0.0, 
         if width < 0 or 2 * width > size:
             raise ValueError("Invalid PML width")
         forward, backward, *_ = derivative_entries(
-            omega, (size, 1), (width, 0), dl, (phase, 0.0), device="cpu", dtype=torch.complex128
+            omega,
+            (size, 1),
+            (width, 0),
+            dl,
+            (phase, 0.0),
+            device="cpu",
+            dtype=torch.complex128,
+            polarization=polarization,
         )
         if polarization == "ez":
             forward, backward = backward, forward

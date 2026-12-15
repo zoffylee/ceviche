@@ -97,6 +97,33 @@ class TestTorchFDFD(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "edge.*permittivity"):
                     sim.solve(self.src)
 
+    def test_pml_symmetry_and_reciprocity(self):
+        # A single centered primary source is even in both mirror planes.
+        # For reciprocal interior point sources exchange emitter and receiver.
+        eps = torch.ones((45, 41), dtype=torch.float64)
+        eps[17:28, 15:26] = 4
+        sources = eps.new_zeros((2, *eps.shape))
+        sources[0, 22, 20] = sources[1, 30, 14] = 1
+        for cls in (fdfd_ez, fdfd_hz):
+            for method in ("scipy", "tiled", "streamed", "resident"):
+                with self.subTest(cls=cls.__name__, method=method):
+                    sim = cls(
+                        self.omega, 23e-9, eps, [8, 7], solver_options=SolverOptions(method=method)
+                    )
+                    f, g = sim.solve_many(sources)[2]
+                    for axis in (0, 1):
+                        self.assertLess(float((f - f.flip(axis)).norm() / f.norm()), 1e-10)
+                    torch.testing.assert_close(f[30, 14], g[22, 20], rtol=1e-10, atol=1e-18)
+
+    def test_uniform_pml_duality(self):
+        # With eps=1, Ez and Hz scalar operators differ only by a constant.
+        eps = torch.ones((30, 26), dtype=torch.float64)
+        src = torch.zeros_like(eps)
+        src[11, 14] = 1
+        ez = fdfd_ez(self.omega, self.dl, eps, (6, 4)).solve(src)[2]
+        hz = fdfd_hz(self.omega, self.dl, eps, (6, 4)).solve(src)[2]
+        torch.testing.assert_close(ez, -hz * (MU_0 / EPSILON_0), rtol=1e-10, atol=1e-16)
+
     def test_1d_material_gradients(self):
         eps = self.eps[:, :1].clone()
         eps[2:4] = 3.48**2
