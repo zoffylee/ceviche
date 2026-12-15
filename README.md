@@ -257,6 +257,16 @@ averaged the preceding edge, which can change results at interfaces.
 Uniform media and the 2D Ez sector with a singleton z axis are unaffected
 by the material change.
 
+The dimensionless Courant number is fixed for a trajectory. The default
+is `0.5/sqrt(3)`, with `dt = courant * dL / C_0`. For d non-singleton
+axes, the conservative CFL check requires `d * courant**2 < min(eps_r)`
+on construction and material replacement. Set a smaller `courant=` for
+low-index media. Keep it fixed when comparing designs or differentiating.
+The solver stores E, vacuum-impedance-scaled H, and D divided by vacuum
+permittivity. Each J argument directly adds a displacement increment
+to that normalized D. For an SI impressed electric current density in
+the interior, pass `-dt * J_SI / EPSILON_0` at the half time step.
+
 For first-order reverse differentiation of long runs, enable reversible replay.
 Set `requires_grad=True` on the permittivity and/or source history before use.
 

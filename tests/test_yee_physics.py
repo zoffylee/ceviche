@@ -7,6 +7,7 @@ import torch
 
 from ceviche import fdtd
 from ceviche.constants import C_0, EPSILON_0
+from ceviche.derivatives import curl_E, curl_H
 from ceviche.utils import grid_center_to_xyz, grid_xyz_to_center
 
 
@@ -46,6 +47,57 @@ class TestYeePhysics(unittest.TestCase):
 
     def test_dielectric_box_2d(self):
         self.assert_even(loop_field(0, 96), (0, 1))
+
+    def test_periodic_curl_gauss_and_leapfrog_energy(self):
+        rng = torch.Generator().manual_seed(351)
+        eps = 1 + 5 * torch.rand((9, 8, 7), generator=rng, dtype=torch.float64)
+        sim = fdtd(eps, 23e-9, (0, 0, 0))
+        current, h = torch.randn((2, 3, *eps.shape), generator=rng, dtype=eps.dtype)
+        ce = torch.stack([curl_E(i, *current, sim.dL) for i in range(3)])
+        ch = torch.stack([curl_H(i, *h, sim.dL) for i in range(3)])
+        torch.testing.assert_close((ce * h).sum(), (current * ch).sum(), rtol=1e-12, atol=1e-8)
+
+        def divergence(v, shift):
+            return sum(component.roll(shift, i) - component for i, component in enumerate(v))
+
+        sim.forward(*current)
+        initial = sum((sim.fields["E" + a] * current[i]).sum() for i, a in enumerate("xyz"))
+        for _ in range(64):
+            old = sim.fields
+            new = sim.forward()
+            # The two magnetic fields straddle the electric time level.
+            energy = sum(
+                (old["E" + a] * old["D" + a] + old["H" + a] * new["H" + a]).sum() for a in "xyz"
+            )
+            torch.testing.assert_close(energy, initial, rtol=1e-12, atol=1e-12)
+        div_d = divergence([sim.fields["D" + a] for a in "xyz"], 1)
+        div_h = divergence([sim.fields["H" + a] for a in "xyz"], -1)
+        torch.testing.assert_close(div_d, divergence(current, 1), rtol=0, atol=1e-12)
+        torch.testing.assert_close(div_h, torch.zeros_like(div_h), rtol=0, atol=1e-12)
+
+    def test_cfl_material_and_normalized_current(self):
+        eps = torch.full((8, 8, 8), 0.1, dtype=torch.float64)
+        with self.assertRaisesRegex(ValueError, "CFL"):
+            fdtd(eps, 23e-9, (0, 0, 0))
+        with self.assertRaisesRegex(ValueError, "real"):
+            fdtd(eps + 1j, 23e-9, (0, 0, 0), dtype=torch.float64)
+        sim = fdtd(eps, 23e-9, (0, 0, 0), courant=0.15)
+        with self.assertRaisesRegex(ValueError, "CFL"):
+            sim.eps_r = eps / 2
+        with self.assertRaises(ValueError):
+            sim.dL = 0
+        self.assertEqual(sim.dL, 23e-9)
+        self.assertAlmostEqual(C_0 * sim.dt / sim.dL, 0.15)
+        impulse = torch.zeros_like(eps)
+        impulse[4, 4, 4] = 1
+        fields = sim.forward(Jx=impulse)
+        torch.testing.assert_close(fields["Dx"], impulse)
+        torch.testing.assert_close(fields["Ex"], impulse / eps)
+        for _ in range(63):
+            sim.forward()
+        self.assertLess(sim.Ex.abs().max().item(), 20)
+        # A single active dimension has a less restrictive bound.
+        fdtd(eps[:, 0, 0], 23e-9, (0, 0, 0))
 
     def test_pml_mirror_symmetry(self):
         self.assert_even(loop_field(5, 140, uniform=True), (0, 1))

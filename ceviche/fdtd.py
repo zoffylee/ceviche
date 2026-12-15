@@ -10,6 +10,7 @@ from .derivatives import forward_edge_mean, pml_depth
 from .tensor import as_tensor, real_dtype
 
 AXES = "xyz"
+DEFAULT_COURANT = 0.5 / math.sqrt(3)
 STATE_KEYS = tuple(
     prefix + axis for prefix in ["E", "H", "D", "ICE", "IH", "ICH", "ID"] for axis in AXES
 )
@@ -49,10 +50,12 @@ class fdtd:
     IDy: torch.Tensor
     IDz: torch.Tensor
 
-    def __init__(self, eps_r, dL, npml, *, device=None, dtype=None):
-        eps = as_tensor(eps_r, device=device, dtype=dtype)
-        if eps.is_complex():
+    def __init__(self, eps_r, dL, npml, *, device=None, dtype=None, courant=DEFAULT_COURANT):
+        eps = as_tensor(eps_r, device=device)
+        if eps.is_complex() or (dtype is not None and dtype.is_complex):
             raise ValueError("FDTD currently supports real, positive permittivity")
+        if dtype is not None:
+            eps = eps.to(dtype)
         if eps.ndim > 3:
             raise ValueError("Batched FDTD grids are not implemented")
         eps = eps.reshape(*eps.shape, *((1,) * (3 - eps.ndim)))
@@ -63,9 +66,11 @@ class fdtd:
         self.device, self.dtype = eps.device, real_dtype(eps.dtype)
         self.grid_shape = tuple(eps.shape)
         self.Nx, self.Ny, self.Nz = self.grid_shape
-        self._dL = dL
+        if not math.isfinite(courant) or courant <= 0:
+            raise ValueError("Courant number must be positive and finite")
+        self._courant = float(courant)
         self._npml = tuple(npml)
-        self._set_time_step()
+        self._set_time_step(dL)
         self._compute_sigmas()
         self.eps_r = eps
 
@@ -75,8 +80,7 @@ class fdtd:
 
     @dL.setter
     def dL(self, value):
-        self._dL = value
-        self._set_time_step()
+        self._set_time_step(value)
         self._compute_sigmas()
         self.initialize_fields()
 
@@ -103,18 +107,28 @@ class fdtd:
         eps = as_tensor(value, device=self.device)
         if eps.ndim < 3:
             eps = eps.reshape(*eps.shape, *((1,) * (3 - eps.ndim)))
-        if eps.is_complex() or not torch.isfinite(eps).all() or (eps <= 0).any():
+        if eps.is_complex():
             raise ValueError("FDTD permittivity must be real, finite, and positive")
         if tuple(eps.shape) != self.grid_shape:
             raise ValueError("Changing grid shape requires a new simulation")
-        self._eps_r = eps.to(self.dtype)
+        eps = eps.to(self.dtype)
+        if not torch.isfinite(eps).all() or (eps <= 0).any():
+            raise ValueError("FDTD permittivity must be real, finite, and positive")
+        dimensions = sum(n > 1 for n in self.grid_shape)
+        if (eps <= dimensions * self._courant**2).any():
+            raise ValueError(
+                "FDTD CFL limit requires courant < sqrt(min(eps_r) / active dimensions). "
+                "Choose a smaller fixed courant at construction."
+            )
+        self._eps_r = eps
         self.eps_arr, self.N = self._eps_r.flatten(), self._eps_r.numel()
         self.initialize_fields()
 
-    def _set_time_step(self, stability_factor=0.5):
-        if not math.isfinite(self.dL) or self.dL <= 0 or not 0 < stability_factor <= 1:
-            raise ValueError("Invalid grid spacing or stability factor")
-        self.dt = self.dL / (math.sqrt(3) * C_0) * stability_factor
+    def _set_time_step(self, spacing):
+        if not math.isfinite(spacing) or spacing <= 0:
+            raise ValueError("Invalid grid spacing")
+        self._dL = spacing
+        self.dt = self._courant * spacing / C_0
 
     def _compute_sigmas(self):
         def profile(i, offset):
