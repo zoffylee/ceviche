@@ -212,7 +212,7 @@ class GridProjection(torch.autograd.Function):
             if ctx.gradient == "local":
                 grad = local_gradient(*args)
             else:
-                grad = augmented_gradient(*args, ctx.group_size)
+                grad = augmented_gradient(*args, ctx.group_size, ctx.gradient == "rectangular")
             if not torch.isfinite(grad).all():
                 raise RuntimeError("Nonfinite APF material derivative")
             grid.stats["gradient"] = ctx.gradient

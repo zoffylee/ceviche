@@ -130,6 +130,8 @@ ex, ey, hz = sim.solve_many(sources)
 
 `gradient="augmented", group_size=32` 在共享分解上实现[分组增广求导](https://doi.org/10.1021/acsphotonics.3c00911)。以独立的左右权重支持非对称差分，每组最多包含 `group_size` 个秩一项。对 `[C; V] A⁻¹ [B, U]` 的两个交叉块直接收缩上游梯度。大面积设计区可能需要大量分组，可用 `design_mask` 指定稀疏支撑。
 
+`gradient="rectangular"` 在同一遍消元中仅乘算和保存 `C A⁻¹ U` 与 `V A⁻¹ B`，跳过重复的正向响应与组宽平方大小的自响应块。`grid_stats` 提供分组数 `groups`、总秩 `augmentation_rank` 和自响应元素数 `self_entries`。乘法量减少不保证耗时下降。
+
 只需要前向结果的 NumPy 程序可以直接调用 `ceviche.tiled` 中的 `assemble_strips`、`tiled_solve` 和 `streamed_solve`。后两者接收按 x 主序排列、每行保留周期五点模板的规范 CSR 矩阵、形状为 `(Nx * Ny, 激励数)` 的右端项以及 `(Nx, Ny)`。矩阵与右端项均采用 `complex128`。使用这些底层函数时，调用方负责检查残差。
 
 通过 `jacobian(fun, mode="reverse" | "forward" | "numerical")` 求得的矩阵以展平后的输出分量为行、输入分量为列。复数坐标的实部和虚部交错排列，每个复数元素占用两个实数坐标。对于标量损失，优先使用 `torch.autograd.grad` 或 `loss.backward()` 直接求梯度，无需构造完整的 Jacobian。

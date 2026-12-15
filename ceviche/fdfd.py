@@ -197,7 +197,7 @@ class fdfd(ABC):
                 raise ValueError("Expected finite direct term with shape (outputs, inputs)")
         if type(group_size) is not int or group_size < 1:
             raise ValueError("group_size must be a positive integer")
-        if gradient not in ("implicit", "local", "augmented"):
+        if gradient not in ("implicit", "local", "augmented", "rectangular"):
             raise ValueError("Unknown projection gradient")
         if gradient != "implicit" and not self.solver_options.share_factors:
             raise ValueError("This gradient requires share_factors=True")

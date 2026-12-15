@@ -208,6 +208,11 @@ contracts the two cross blocks with the output cotangent. This mode requires
 `share_factors=True`. Restrict the active material with `design_mask` for
 sparse designs. Large masks may require many passes.
 
+`gradient="rectangular"` shares this traversal but only multiplies and stores
+`C A^-1 U` and `V A^-1 B`. It skips both the repeated primal block and the
+quadratic self block. Check `groups`, `augmentation_rank` and `self_entries`
+in `grid_stats`. Smaller output products need not reduce elapsed time.
+
 For forward-only NumPy workflows, `ceviche.tiled` exposes `assemble_strips`,
 `tiled_solve` and `streamed_solve`. The last two accept a canonical complex128
 CSR matrix with the five periodic stencil entries per row in x-major order,

@@ -89,6 +89,19 @@ class TestPullback(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "group_size"):
             simulation(fdfd_hz, self.e).project(self.j, self.c, gradient="augmented", group_size=0)
 
+    def test_rectangular_skips_self_block(self):
+        stats = self.check_method("rectangular", group_size=7)
+        self.assertEqual(stats["self_entries"], 0)
+        self.assertGreater(stats["groups"], 1)
+        self.check_functional("rectangular", group_size=7)
+        sim = simulation(fdfd_hz, self.e.requires_grad_())
+        kwargs = {"design_mask": self.mask, "group_size": 4}
+        grads = []
+        for method in ("augmented", "rectangular"):
+            value = sim.project(self.j, self.c, gradient=method, **kwargs)
+            grads.append(torch.autograd.grad(value.real.sum(), self.e)[0])
+        torch.testing.assert_close(*grads, rtol=1e-10, atol=1e-13)
+
     def test_interleaved_and_empty(self):
         e = self.e.requires_grad_()
         sim = simulation(fdfd_hz, e, reuse_fixed=True)

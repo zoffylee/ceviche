@@ -135,10 +135,15 @@ def _locations(fronts, cells):
     return where
 
 
-def _augmented_blocks(fronts, factors, sources, probes, locations, u, v):
-    """Compute [C;V] A^-1 [B,U] using the shared factorization."""
+def _augmented_blocks(fronts, factors, sources, probes, locations, u, v, rectangular):
+    """Project [C;V] A^-1 [B,U], optionally accumulating only the cross blocks."""
     m, n, r = len(probes), sources.shape[1], len(u)
-    block = probes.new_zeros((m + r, n + r))
+    if rectangular:
+        cu, vb = probes.new_zeros((m, r)), probes.new_zeros((r, n))
+        block = None
+    else:
+        block = probes.new_zeros((m + r, n + r))
+        cu, vb = block[:m, n:], block[m:, :n]
     child = observation = None
     for level, (front, fac) in enumerate(zip(fronts, factors, strict=True)):
         k = front.k
@@ -157,11 +162,15 @@ def _augmented_blocks(fronts, factors, sources, probes, locations, u, v):
         # output matrix for each tile.
         left = c[:, :, :k].mT.reshape(-1, m + r).T
         right = solution.reshape(-1, n + r)
-        block.addmm_(left, right)
-    return block[:m, n:], block[m:, :n]
+        if block is None:
+            cu.addmm_(left[:m], right[:, n:])
+            vb.addmm_(left[m:], right[:, :n])
+        else:
+            block.addmm_(left, right)
+    return cu, vb
 
 
-def augmented_gradient(grid, eps, mask, rhs, probes, grad_output, factors, group_size):
+def augmented_gradient(grid, eps, mask, rhs, probes, grad_output, factors, group_size, rectangular):
     """Accumulate the VJP from grouped rank-one material derivatives."""
     t = terms(grid, eps, mask)
     fronts = grid.resident.fronts
@@ -172,11 +181,12 @@ def augmented_gradient(grid, eps, mask, rhs, probes, grad_output, factors, group
     for start in range(0, len(t.nodes), group_size):
         part = slice(start, start + group_size)
         left, right = _augmented_blocks(
-            fronts, factors, sources, rows, locations[part], t.u[part], t.v[part]
+            fronts, factors, sources, rows, locations[part], t.u[part], t.v[part], rectangular
         )
         products[part] = ((left.mH @ grad_output) * right.conj()).sum(1)
         groups += 1
-        self_entries += len(right) ** 2
+        if not rectangular:
+            self_entries += len(right) ** 2
     grid.stats.update(
         augmentation_rank=len(t.nodes), groups=groups, self_entries=self_entries, recovered_fields=0
     )
