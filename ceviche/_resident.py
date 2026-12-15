@@ -187,7 +187,9 @@ class Factors(NamedTuple):
             if k < a.shape[1]
             else a.new_empty((len(a), k, 0))
         )
-        schur = a[:, k:, k:] - coupling @ transfer
+        # Form the difference in one allocation. Open-edge blocks can
+        # dominate the workspace near the top of the tree.
+        schur = torch.baddbmm(a[:, k:, k:], coupling, transfer, alpha=-1)
         return Factors(lu, pivots, transfer, coupling, schur)
 
     def update(self, ids, a, k):
@@ -248,6 +250,7 @@ class ResidentSystem:
             )
             f = front.rhs(sources)
             front.merge(a, f, child)
+            child = None
             k = front.k
             transfer = None
             if options.reuse_fixed or options.share_factors:
@@ -272,6 +275,7 @@ class ResidentSystem:
                 if not options.reuse_fixed and count:
                     # Only the next level needs the Schur complement.
                     factors[level] = factor._replace(schur=flat.new_empty(0))
+                del factor
             elif k == front.size:
                 solution = _solve(a, f)
             else:
@@ -296,6 +300,8 @@ class ResidentSystem:
                 response.add_(partial)
             elif k != front.size:
                 history.append((front, transfer, solution))
+            # Drop the assembled front before allocating the next batch.
+            del a
         if projections is not None:
             if not (ok & torch.isfinite(response).all()):
                 raise RuntimeError("APF local residual or finite response check failed")
