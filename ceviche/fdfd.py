@@ -283,8 +283,33 @@ class fdfd_mf_ez(fdfd_ez):
         self._frequencies = (
             omega + torch.arange(-Nsb, Nsb + 1, device=self.device, dtype=self.dtype) * omega_mod
         )
-        if (self._frequencies == 0).any():
-            raise ValueError("Zero-frequency sidebands are unsupported")
+        if not torch.isfinite(self._frequencies).all() or (self._frequencies == 0).any():
+            raise ValueError("Sideband frequencies must be finite and nonzero")
+        # Share the graph and all unstretched weights. In PML, coordinate
+        # stretching depends on the actual sideband angular frequency.
+        center = (self._ez_x[0], self._ez_y[0], self._derivatives[1][0], self._derivatives[3][0])
+        self._bands = [
+            center if k == self.Nsb or not any(self.npml) else self._band_weights(w)
+            for k, w in enumerate(self._frequencies)
+        ]
+
+    def _band_weights(self, omega):
+        xf, xb, yf, yb = derivative_entries(
+            omega,
+            self.shape,
+            self.npml,
+            self.dL,
+            (self.bloch_x, self.bloch_y),
+            device=self.device,
+            dtype=self.complex_dtype,
+            polarization="ez",
+        )
+        return (
+            product_pattern(xf, xb, self.N)[0],
+            product_pattern(yf, yb, self.N)[0],
+            xb[0],
+            yb[0],
+        )
 
     def _modulation(self):
         delta = as_tensor(self.delta, device=self.device, dtype=self.dtype)
@@ -302,12 +327,10 @@ class fdfd_mf_ez(fdfd_ez):
             raise ValueError("phi is required when delta is supplied explicitly")
         m, n = 2 * self.Nsb + 1, self.N
         w = self._frequencies
-        vx, ix, _ = self._ez_x
-        vy, iy, _ = self._ez_y
-        base_v = torch.cat((-vx / MU_0, -vy / MU_0))
-        base_i = torch.cat((ix, iy), dim=1)
+        base_v = torch.cat([v for band in self._bands for v in band[:2]]) / (-MU_0)
+        base_i = torch.cat((self._ez_x[1], self._ez_y[1]), dim=1)
         diagonal = torch.arange(m * n, device=self.device)
-        values = [(-EPSILON_0 * w[:, None] ** 2 * eps[None, :]).flatten(), base_v.repeat(m)]
+        values = [(-EPSILON_0 * w[:, None] ** 2 * eps[None, :]).flatten(), base_v]
         indices = [
             torch.stack((diagonal, diagonal)),
             torch.cat([base_i + k * n for k in range(m)], dim=1),
@@ -336,10 +359,23 @@ class fdfd_mf_ez(fdfd_ez):
         values, indices = self._make_A(self.eps_r.flatten())
         rhs = (1j * self._frequencies[:, None] * source.reshape(m, self.N)).flatten()
         ez = sparse_solve(values, indices, rhs, options=self.solver_options).reshape(m, self.N)
-        hx = torch.stack(
-            [-self._mult(3, ez[k]) / (1j * self._frequencies[k] * MU_0) for k in range(m)]
+        iw_mu = 1j * self._frequencies[:, None] * MU_0
+        hx = (
+            -torch.stack(
+                [
+                    matvec(band[3], self._derivatives[3][1], ez[k])
+                    for k, band in enumerate(self._bands)
+                ]
+            )
+            / iw_mu
         )
-        hy = torch.stack(
-            [self._mult(1, ez[k]) / (1j * self._frequencies[k] * MU_0) for k in range(m)]
+        hy = (
+            torch.stack(
+                [
+                    matvec(band[2], self._derivatives[1][1], ez[k])
+                    for k, band in enumerate(self._bands)
+                ]
+            )
+            / iw_mu
         )
         return tuple(f.reshape(m, *self.shape) for f in (hx, hy, ez))
