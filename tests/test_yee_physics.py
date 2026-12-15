@@ -45,6 +45,34 @@ class TestYeePhysics(unittest.TestCase):
     def test_dielectric_box_2d(self):
         self.assert_even(loop_field(0, 96), (0, 1))
 
+    def test_pml_mirror_symmetry(self):
+        self.assert_even(loop_field(5, 140, uniform=True), (0, 1))
+        # A centered sheet after the first pulse has entered the layers.
+        eps = torch.ones((101, 1, 1), dtype=torch.float64)
+        sim = fdtd(eps, 23e-9, (12, 0, 0))
+        j = eps.new_zeros((205, *eps.shape))
+        t = torch.arange(len(j), dtype=eps.dtype) - 28
+        j[:, 50, 0, 0] = torch.exp(-0.5 * (t / 7) ** 2) * torch.cos(t * 0.36)
+        self.assert_even(sim.run({"Jz": j})["Ez"], ())
+
+    def test_pml_corners_replay(self):
+        rng = torch.Generator().manual_seed(489)
+        eps = (1 + torch.rand((9, 8, 7), generator=rng, dtype=torch.float64)).requires_grad_()
+        sources = {
+            "J" + a: torch.randn(
+                (38, *eps.shape), generator=rng, dtype=eps.dtype, requires_grad=True
+            )
+            for a in "xyz"
+        }
+        sim = fdtd(eps, 23e-9, (3, 1, 2))
+        gradients = []
+        for reverse in (False, True):
+            fields = sim.run(sources, reversible=reverse)
+            loss = sum(v.square().sum() for v in fields.values())
+            gradients.append(torch.autograd.grad(loss, (eps, *sources.values())))
+        for direct, replay in zip(*gradients):
+            torch.testing.assert_close(direct, replay, rtol=1e-10, atol=1e-10)
+
     def test_dielectric_box_3d(self):
         for axis, name in enumerate("xyz"):
             shape = [13, 13, 13]

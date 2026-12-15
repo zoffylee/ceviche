@@ -266,7 +266,10 @@ fields = sim.run({"Jz": sources}, reversible=True)
 fields["Ez"].square().sum().backward()
 ```
 
-The forward pass keeps the final state and the H and D samples in the PML.
+PML thickness counts cells inward from each outer face. Conductivities are
+sampled separately at each staggered H and D location on all three axes.
+The forward pass keeps the final state and the affected samples of each
+H and D component in the PML, including edges and corners.
 Backward reconstructs the interior in reverse time and differentiates each
 original forward step, including the PML. This trades computation for memory.
 For T steps, N grid cells and B cells affected by the PML, the stored field

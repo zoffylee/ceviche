@@ -10,6 +10,18 @@ def forward_edge_mean(eps, axis):
     return (eps + eps.roll(-1, axis)) / 2
 
 
+def pml_depth(size, thickness, offset, *, device, dtype):
+    """Fractional penetration from either inner face, in cell coordinates.
+
+    Primary samples lie at i+1/2 in [0, size]. Edge offsets are relative
+    to these samples. The periodic seam is the outermost edge.
+    """
+    if not thickness:
+        return torch.zeros(size, device=device, dtype=dtype)
+    x = torch.arange(size, device=device, dtype=dtype) + (0.5 + offset)
+    return (thickness - torch.minimum(x, size - x)).clamp_min(0) / thickness
+
+
 def stretch(omega, dl, size, thickness, forward, *, device, dtype):
     if thickness == 0:
         return torch.ones(size, device=device, dtype=dtype)

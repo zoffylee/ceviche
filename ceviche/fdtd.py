@@ -6,7 +6,7 @@ import torch
 from torch.utils.checkpoint import checkpoint
 
 from .constants import C_0, EPSILON_0
-from .derivatives import forward_edge_mean
+from .derivatives import forward_edge_mean, pml_depth
 from .tensor import as_tensor, real_dtype
 
 AXES = "xyz"
@@ -117,32 +117,27 @@ class fdtd:
         self.dt = self.dL / (math.sqrt(3) * C_0) * stability_factor
 
     def _compute_sigmas(self):
-        shape = tuple(2 * n for n in self.grid_shape)
-        sigmas = []
-        for axis, width in enumerate(self.npml):
-            sigma = torch.zeros(shape, dtype=self.dtype, device=self.device)
-            for i in range(2 * width):
-                value = 0.5 * EPSILON_0 / self.dt * (i / (2 * width)) ** 3
-                for position in [2 * width - i + 1, 2 * self.grid_shape[axis] - 2 * width + i]:
-                    selection = [slice(None)] * 3
-                    selection[axis] = position
-                    sigma[tuple(selection)] = value
-            sigmas.append(sigma)
-        self._sig_h = (
-            sigmas[0][1::2, ::2, ::2],
-            sigmas[1][::2, 1::2, ::2],
-            sigmas[2][::2, ::2, 1::2],
-        )
-        self._sig_d = (
-            sigmas[0][::2, 1::2, 1::2],
-            sigmas[1][1::2, ::2, 1::2],
-            sigmas[2][1::2, 1::2, ::2],
-        )
+        def profile(i, offset):
+            shape = [1, 1, 1]
+            shape[i] = self.grid_shape[i]
+            depth = pml_depth(shape[i], self.npml[i], offset, device=self.device, dtype=self.dtype)
+            return (0.5 * EPSILON_0 / self.dt * depth**3).reshape(shape)
+
+        # D_i is shifted along i only. H_i is shifted along both OTHER axes.
+        nodes = [profile(i, 0) for i in range(3)]
+        edges = [profile(i, 0.5) for i in range(3)]
+        self._sigmas = {}
+        for family, own, transverse in (("H", nodes, edges), ("D", edges, nodes)):
+            for i, axis in enumerate(AXES):
+                self._sigmas[family + axis] = tuple(
+                    own[j] if i == j else transverse[j] for j in range(3)
+                )
 
     def _coefficients(self):
         coefficients = {}
-        for prefix, sigmas, sign in [("H", self._sig_h, -1), ("D", self._sig_d, 1)]:
+        for prefix, sign in [("H", -1), ("D", 1)]:
             for axis in range(3):
+                sigmas = self._sigmas[prefix + AXES[axis]]
                 own = sigmas[axis]
                 sj, sk = sigmas[(axis + 1) % 3], sigmas[(axis + 2) % 3]
                 denom = (
@@ -294,11 +289,11 @@ def _previous_state(state, source, coefficients, spacing, indices, traces, t):
     if t == 0:
         return tuple(torch.zeros_like(field) for field in state)
 
-    def restore(field, family, axis):
-        index = indices[family]
+    def restore(field, component):
+        index = indices[component]
         if index.numel():
             field = field.contiguous()
-            field.view(-1).index_copy_(0, index, traces[family][t - 1, axis])
+            field.view(-1).index_copy_(0, index, traces[component][t - 1])
         return field
 
     new = dict(zip(STATE_KEYS, state))
@@ -308,7 +303,7 @@ def _previous_state(state, source, coefficients, spacing, indices, traces, t):
     for i, a in enumerate(AXES):
         ch = curl(h, i, spacing, False)
         d = new["D" + a] - source[i] - coefficients["D" + a][1] * ch
-        old["D" + a] = restore(d, 1, i)
+        old["D" + a] = restore(d, i + 3)
         old["E" + a] = old["D" + a] / coefficients["eps"][i]
         old["ICH" + a] = new["ICH" + a] - ch
         old["ID" + a] = new["ID" + a] - old["D" + a]
@@ -316,7 +311,7 @@ def _previous_state(state, source, coefficients, spacing, indices, traces, t):
     for i, a in enumerate(AXES):
         ce = curl(e, i, spacing, True)
         h_old = new["H" + a] - coefficients["H" + a][1] * ce
-        old["H" + a] = restore(h_old, 0, i)
+        old["H" + a] = restore(h_old, i)
         old["ICE" + a] = new["ICE" + a] - ce
         old["IH" + a] = new["IH" + a] - old["H" + a]
     return tuple(old[key] for key in STATE_KEYS)
@@ -330,8 +325,8 @@ class _Reversible(torch.autograd.Function):
         currents = args[3:]
         steps = len(currents[0])
         state = sim._state
-        indices = (_pml_indices(sim._sig_h), _pml_indices(sim._sig_d)) if record else ()
-        traces = tuple(state[0].new_empty((steps - 1, 3, ix.numel())) for ix in indices)
+        indices = tuple(_pml_indices(sim._sigmas[key]) for key in PML_KEYS) if record else ()
+        traces = tuple(state[0].new_empty((steps - 1, ix.numel())) for ix in indices)
         for t in range(steps):
             source = tuple(j[t] for j in currents)
             state = fdtd._step(state, source, sim._coeffs, sim.dL)
@@ -340,9 +335,7 @@ class _Reversible(torch.autograd.Function):
                 # subtraction once H and D have been recovered.
                 for k, index in enumerate(indices):
                     if index.numel():
-                        for i in range(3):
-                            field = state[3 + 3 * k + i]
-                            torch.index_select(field.flatten(), 0, index, out=traces[k][t, i])
+                        torch.index_select(state[3 + k].flatten(), 0, index, out=traces[k][t])
         if record:
             # No reference to the mutable simulator survives into backward.
             ctx.spacing = sim.dL
@@ -356,8 +349,8 @@ class _Reversible(torch.autograd.Function):
         saved = iter(ctx.saved_tensors)
         eps = tuple(next(saved).detach().requires_grad_() for _ in AXES)
         currents = tuple(next(saved) for _ in AXES)
-        indices = next(saved), next(saved)
-        traces = next(saved), next(saved)
+        indices = tuple(next(saved) for _ in PML_KEYS)
+        traces = tuple(next(saved) for _ in PML_KEYS)
         state = tuple(next(saved) for _ in STATE_KEYS)
         coefficients = {key: tuple(next(saved) for _ in range(4)) for key in PML_KEYS}
         coefficients["eps"] = eps
